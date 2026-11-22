@@ -1,575 +1,519 @@
+"""随机抽身份插件 v2.0.0
+
+最大的变化是**支持 QQ 官方机器人**（``qq_official`` / ``qq_official_webhook``）：
+官方协议没有「获取群成员列表」接口，本插件改为在群里被动累积成员资料
+（群名片、昵称、头像），把这份缓存当成成员池来抽取，因此官机也能正确
+显示被抽中群友的名字。
+
+其余改造见 CHANGELOG。
+"""
+
 import os
 import re
-import sqlite3
-import random
+import time
 from collections import defaultdict
-from datetime import datetime
-from typing import List, Dict, Any
-from astrbot.api.event import filter, AstrMessageEvent
+
+from astrbot.api import AstrBotConfig, logger
+from astrbot.api.event import AstrMessageEvent, filter
 from astrbot.api.star import Context, Star
-from astrbot.api import logger, AstrBotConfig
-import astrbot.api.message_components as Comp
+
+from .src.db import RecordStore
+from .src.members import build_pool, fetch_roster, pool_snapshot
+from .src.picker import describe_pool, pick
+from .src.profiles import (
+    PROFILE_FILE_NAME,
+    ProfileCache,
+    is_qq_official,
+    resolve_appid,
+)
+from .src.render import batch_result, draw_result, text_result
+from .src.store import SCHEMA_VERSION, get_data_dir, migrate_legacy_data
+
+PLUGIN_VERSION = "v2.0.0"
+
+# 官机 / 部分适配器会把 @ 变成可见标记，解析指令前先清掉。
+_AT_MARKUP = (
+    re.compile(r"<qqbot-at-user[^>]*/?>"),
+    re.compile(r"<@!?[A-Za-z0-9_\-]+>"),
+    re.compile(r"\[CQ:at,qq=[^\]]*\]"),
+)
 
 
 class RandomIdentityPlugin(Star):
-    """
-    AstrBot 随机抽身份插件
-    功能：
-    - 在插件面板中配置身份角色列表，动态生成抽取指令
-    - 随机抽取群友作为不同身份，支持@与不带@两种模式
-    - 每个身份每天只能抽取一次
-    - 活跃群友优先抽取（可配置）
-    """
+    """配置驱动式随机抽身份插件。"""
+
     def __init__(self, context: Context, config: AstrBotConfig):
-        """
-        插件初始化方法
-        """
         super().__init__(context)
         self.config = config
 
-        # 使用插件自身目录下的 data/ 存储数据库，
-        # 这样面板删除插件时数据也会被一并清理
-        self.data_dir = os.path.join("data", "plugin_data", "随机抽身份")
-        self.db_path = os.path.join(self.data_dir, "identity_records.db")
+        data_dir = get_data_dir()
+        migrate_legacy_data(data_dir)
+        self.data_dir = data_dir
+        self.db_path = os.path.join(data_dir, "identity_records.db")
+        self.profile_path = os.path.join(data_dir, PROFILE_FILE_NAME)
 
-        # 自动迁移旧数据目录（random_identity → 插件内 data/）
-        self._migrate_old_data()
+        self.store = RecordStore(self.db_path)
+        self.store.set_meta("schema_version", SCHEMA_VERSION)
 
-        os.makedirs(self.data_dir, exist_ok=True)
-        self._init_db()
-        self._cleanup_stale_records()
-        logger.info("随机抽身份插件已加载 (SQLite)")
-
-    # ---------- 数据库 ----------
-
-    def _migrate_old_data(self):
-        """从旧版路径迁移数据库文件。"""
-        old_paths = [
-            os.path.join("data", "plugins", "random_identity", "identity_records.db"),
-            os.path.join(
-                os.path.dirname(os.path.abspath(__file__)), "data", "identity_records.db"
-            ),
-        ]
-        for old_db in old_paths:
-            if os.path.exists(old_db) and not os.path.exists(self.db_path):
-                os.makedirs(self.data_dir, exist_ok=True)
-                import shutil
-                shutil.copy2(old_db, self.db_path)
-                logger.info(f"已迁移旧数据库: {old_db} → {self.db_path}")
-
-    def _cleanup_stale_records(self):
-        """清理配置中已删除身份的遗留记录。"""
-        identities = self.config.get("identities", [])
-        if not identities:
-            return
-        placeholders = ",".join("?" for _ in identities)
-        self._cursor.execute(
-            f"DELETE FROM draw_records WHERE kind NOT IN ({placeholders})",
-            identities,
+        self.profiles = ProfileCache(
+            self.profile_path,
+            retention_days=self._int_config("profile_retention_days", 60),
+            max_users_per_group=self._int_config("max_members_per_group", 500),
+            collect_mentions=bool(self.config.get("qq_official_collect_mentions", True)),
         )
-        deleted = self._cursor.rowcount
-        if deleted:
-            self._conn.commit()
-            logger.info(f"已清理 {deleted} 条已删除身份的遗留记录")
+        self._last_prune = time.time()
 
-    def _init_db(self):
-        try:
-            self._conn = sqlite3.connect(self.db_path, check_same_thread=False)
-            self._conn.row_factory = sqlite3.Row
-            self._conn.execute("PRAGMA journal_mode=WAL")
-            self._conn.execute("""
-                CREATE TABLE IF NOT EXISTS draw_records (
-                    id INTEGER PRIMARY KEY AUTOINCREMENT,
-                    group_id TEXT NOT NULL,
-                    user_id TEXT NOT NULL,
-                    subject_id TEXT NOT NULL,
-                    subject_name TEXT NOT NULL,
-                    with_at INTEGER NOT NULL DEFAULT 0,
-                    kind TEXT NOT NULL DEFAULT '',
-                    created_at TEXT NOT NULL DEFAULT (datetime('now','localtime'))
-                )
-            """)
-            self._conn.execute("""
-                CREATE TABLE IF NOT EXISTS meta (
-                    key TEXT PRIMARY KEY,
-                    value TEXT NOT NULL
-                )
-            """)
-            self._conn.execute(
-                "CREATE INDEX IF NOT EXISTS idx_records_lookup "
-                "ON draw_records(group_id, user_id, kind, created_at)"
-            )
-            self._cursor = self._conn.cursor()
-            self._conn.commit()
-        except Exception as e:
-            logger.error(f"初始化数据库失败: {e}")
-            raise
+        removed = self.store.prune_kinds(self._identities())
+        if removed:
+            logger.info(f"已清理 {removed} 条已删除身份的遗留抽取记录")
 
-    def _is_new_day(self) -> bool:
-        today = datetime.now().strftime("%Y-%m-%d")
-        self._cursor.execute("SELECT value FROM meta WHERE key='current_date'")
-        row = self._cursor.fetchone()
-        stored = row[0] if row else ""
-        return stored != today
-
-    def _reset_daily_records(self):
-        today = datetime.now().strftime("%Y-%m-%d")
-        self._cursor.execute(
-            "REPLACE INTO meta (key, value) VALUES ('current_date', ?)", (today,)
-        )
-        self._conn.commit()
-        logger.info("每日记录已更新")
-
-    # ---------- 群成员 ----------
-
-    async def _get_group_members(self, event: AstrMessageEvent) -> List[Dict[str, Any]]:
-        try:
-            group_id = event.get_group_id()
-            if not group_id:
-                logger.warning("无法获取群组ID")
-                return []
-
-            if event.get_platform_name() == "aiocqhttp":
-                from astrbot.core.platform.sources.aiocqhttp.aiocqhttp_message_event import (
-                    AiocqhttpMessageEvent,
-                )
-                assert isinstance(event, AiocqhttpMessageEvent)
-                client = event.bot
-                payloads = {"group_id": group_id, "no_cache": True}
-                return await client.api.call_action(
-                    "get_group_member_list", **payloads
-                )
-            else:
-                logger.warning(f"不支持的平台: {event.get_platform_name()}")
-                return []
-        except Exception as e:
-            logger.error(f"获取群成员失败: {e}")
-            return []
-
-    # ---------- 活跃概率抽取 ----------
-
-    def _pick_member(self, available: List[Dict[str, Any]]) -> Dict[str, Any]:
-        """
-        按活跃概率从可用成员中抽取。
-
-        若 active_days > 0，90% 概率从活跃群友（近 N 天有发言）中抽取，
-        10% 从不活跃群友中抽取。某个池为空时自动降级到另一池。
-        若 active_days = 0，纯随机。
-        """
-        active_days = self.config.get("active_days", 0)
-        if active_days <= 0:
-            return self._pick_member(available)
-
-        now = datetime.now().timestamp()
-        cutoff = now - active_days * 86400
-
-        active = []
-        inactive = []
-        for m in available:
-            last = m.get("last_sent_time")
-            if last and last >= cutoff:
-                active.append(m)
-            else:
-                inactive.append(m)
-
-        # 如果某个池为空，自动降级
-        if not active:
-            return random.choice(inactive)
-        if not inactive:
-            return random.choice(active)
-
-        return random.choice(active if random.random() < 0.9 else inactive)
-
-    # ---------- 记录 ----------
-
-    def _get_today_count(self, group_id: str, user_id: str, kind: str) -> int:
-        if self._is_new_day():
-            self._reset_daily_records()
-        self._cursor.execute(
-            "SELECT COUNT(*) FROM draw_records "
-            "WHERE group_id=? AND user_id=? AND kind=? "
-            "AND date(created_at)=date('now','localtime')",
-            (group_id, user_id, kind),
-        )
-        return self._cursor.fetchone()[0]
-
-    def _add_record(
-        self,
-        group_id: str,
-        user_id: str,
-        subject_id: str,
-        subject_name: str,
-        with_at: bool,
-        kind: str,
-    ):
-        if self._is_new_day():
-            self._reset_daily_records()
-        self._cursor.execute(
-            "INSERT INTO draw_records "
-            "(group_id, user_id, subject_id, subject_name, with_at, kind) "
-            "VALUES (?, ?, ?, ?, ?, ?)",
-            (group_id, user_id, subject_id, subject_name, 1 if with_at else 0, kind),
-        )
-        self._conn.commit()
+        groups, users = self.profiles.group_stats()
         logger.info(
-            f"用户{user_id}在群{group_id}抽取了{subject_name}({subject_id}) 类型={kind}"
+            f"随机抽身份插件已加载 {PLUGIN_VERSION} "
+            f"(SQLite + 成员资料缓存: {groups} 群 / {users} 人) 数据目录: {data_dir}"
         )
 
+    # ---------- 配置 ----------
 
-    # ---------- 核心抽取逻辑 ----------
+    def _int_config(self, key: str, default: int) -> int:
+        try:
+            return int(self.config.get(key, default))
+        except (TypeError, ValueError):
+            return default
 
-    async def _draw_identity_common(
-        self, event: AstrMessageEvent, kind: str, with_at: bool = True
-    ):
+    def _identities(self) -> list[str]:
+        raw = self.config.get("identities", []) or []
+        identities: list[str] = []
+        for item in raw:
+            name = str(item).strip()
+            if name and name not in identities:
+                identities.append(name)
+        return identities
+
+    def _active_days(self) -> int:
+        return max(0, self._int_config("active_days", 7))
+
+    def _active_ratio(self) -> int:
+        return min(100, max(0, self._int_config("active_ratio", 90)))
+
+    def _daily_limit(self) -> int:
+        return max(1, self._int_config("daily_limit", 1))
+
+    def _unique_subject(self) -> bool:
+        return bool(self.config.get("subject_unique_per_day", False))
+
+    def _keyword_allowed(self, event: AstrMessageEvent) -> bool:
+        if bool(self.config.get("keyword_trigger_enabled", True)):
+            return True
+        return bool(getattr(event, "is_at_or_wake_command", False))
+
+    def _excluded_ids(self, *extra: str) -> set[str]:
+        excluded = {
+            str(item).strip()
+            for item in (self.config.get("excluded_users", []) or [])
+            if str(item).strip()
+        }
+        excluded.update({"0"})
+        for item in extra:
+            text = str(item or "").strip()
+            if text:
+                excluded.add(text)
+        return excluded
+
+    # ---------- 消息监听：累积成员资料 ----------
+
+    @filter.event_message_type(filter.EventMessageType.ALL)
+    async def observe_members(self, event: AstrMessageEvent) -> None:
+        """记录群成员资料与活跃时间；官机取名完全依赖这一步。"""
+        if event.is_private_chat() or not event.get_group_id():
+            return
+        try:
+            changed = self.profiles.observe(event, appid=resolve_appid(self, event))
+            if changed:
+                self.profiles.save()
+            if time.time() - self._last_prune > 3600:
+                self._last_prune = time.time()
+                self.profiles.prune()
+        except Exception as exc:
+            logger.debug(f"成员资料记录失败: {exc}")
+
+    # ---------- 工具 ----------
+
+    @staticmethod
+    def _normalize_text(text: str) -> str:
+        text = str(text or "")
+        for pattern in _AT_MARKUP:
+            text = pattern.sub(" ", text)
+        return " ".join(text.split())
+
+    def _resolve_name(self, event: AstrMessageEvent, user_id: str, fallback: str = "") -> str:
+        group_id = str(event.get_group_id() or "")
+        fallback = fallback or self.store.latest_known_name(group_id, str(user_id))
+        return self.profiles.display_name(event, user_id, fallback=fallback)
+
+    def _empty_pool_hint(self, event: AstrMessageEvent) -> str:
+        if is_qq_official(event):
+            return (
+                "群里还没有收集到成员资料。\n"
+                "QQ 官方机器人没有「获取群成员列表」的接口，插件只能在群友发言后自动记录。\n"
+                "让大家先在群里随便聊几句，然后再来抽吧~"
+            )
+        return "暂时无法获取群成员列表，请确保 Bot 有相应权限（如 OneBot 的群成员读取权限）。"
+
+    # ---------- 核心抽取 ----------
+
+    async def _candidates(self, event: AstrMessageEvent, user_id: str, kind: str) -> list[dict]:
+        """构造本次抽取的候选池。"""
+        group_id = str(event.get_group_id() or "")
+        bot_id = str(event.get_self_id() or "")
+
+        # 抽的人自己也进池子（下一次就可能被别人抽到）
+        self.profiles.observe(event, appid=resolve_appid(self, event))
+
+        roster = await fetch_roster(event)
+        pool = build_pool(self.profiles, event, roster, self._excluded_ids(user_id, bot_id))
+        if self._unique_subject():
+            used = self.store.subject_used_today(group_id, kind)
+            filtered = [item for item in pool if item["user_id"] not in used]
+            if filtered:
+                pool = filtered
+        logger.debug(
+            f"抽取候选 group={group_id} kind={kind} "
+            f"{describe_pool(pool, self._active_days())}"
+        )
+        return pool
+
+    async def _draw_one(self, event: AstrMessageEvent, kind: str, with_at: bool):
         if event.is_private_chat():
-            yield event.plain_result("该功能仅在群聊中可用哦~")
+            yield text_result(event, "该功能仅在群聊中可用哦~")
             return
 
-        user_id = event.get_sender_id()
-        group_id = event.get_group_id()
-        bot_id = event.get_self_id()
+        group_id = str(event.get_group_id() or "")
+        user_id = str(event.get_sender_id() or "")
         if not group_id:
-            yield event.plain_result("无法获取群组信息")
+            yield text_result(event, "无法获取群组信息")
             return
 
-        # 每个身份每天只能抽一次
-        today_count = self._get_today_count(group_id, user_id, kind=kind)
-        if today_count >= 1:
-            # 查询今天已经抽到的人
-            self._cursor.execute(
-                "SELECT subject_name FROM draw_records "
-                "WHERE group_id=? AND user_id=? AND kind=? "
-                "AND date(created_at)=date('now','localtime') "
-                "LIMIT 1",
-                (group_id, user_id, kind),
+        limit = self._daily_limit()
+        if self.store.count_today(group_id, user_id, kind) >= limit:
+            record = self.store.today_record(group_id, user_id, kind)
+            name = (
+                self._resolve_name(event, str(record["subject_id"]), str(record["subject_name"]))
+                if record
+                else ""
             )
-            row = self._cursor.fetchone()
-            name = row["subject_name"] if row else ""
-            yield event.plain_result(
-                f"你今天已经抽过{kind}了，明天再来吧！\n"
-                f"当前{kind}是：{name}"
+            yield text_result(
+                event, f"你今天已经抽过{kind}了，明天再来吧！\n当前{kind}是：{name}"
             )
             return
 
-        members = await self._get_group_members(event)
-        if not members:
-            yield event.plain_result("暂时无法获取群成员列表，请确保Bot有相应权限")
+        pool = await self._candidates(event, user_id, kind)
+        if not pool:
+            yield text_result(event, self._empty_pool_hint(event))
             return
 
-        excluded = {str(uid) for uid in self.config.get("excluded_users", [])}
-        excluded.add(str(bot_id))
-        excluded.add(str(user_id))
-
-        available = [
-            m for m in members if str(m.get("user_id", "")) not in excluded
-        ]
-        if not available:
-            yield event.plain_result("群里没有可以抽取的成员哦~")
+        target = pick(pool, active_days=self._active_days(), active_ratio=self._active_ratio())
+        if target is None:
+            yield text_result(event, self._empty_pool_hint(event))
             return
 
-        target = self._pick_member(available)
-        target_id = target.get("user_id")
-        target_name = (
-            target.get("card")
-            or target.get("nickname")
-            or f"用户{target.get('user_id')}"
+        subject_id = str(target["user_id"])
+        subject_name = self._resolve_name(event, subject_id, target.get("name") or "")
+        avatar_url = self.profiles.avatar_url(self, event, subject_id)
+
+        self.store.add(
+            group_id=group_id,
+            user_id=user_id,
+            subject_id=subject_id,
+            subject_name=subject_name,
+            with_at=with_at,
+            kind=kind,
+            platform=str(event.get_platform_name() or ""),
+        )
+        logger.info(
+            f"用户 {user_id} 在群 {group_id} 抽取了 {kind}: {subject_name}({subject_id})"
         )
 
-        self._add_record(
-            group_id, user_id, str(target_id), target_name, with_at, kind=kind
+        remaining = max(0, limit - self.store.count_today(group_id, user_id, kind))
+        suffix = f"今日还可抽取 {remaining} 次" if limit > 1 else ""
+
+        yield draw_result(
+            self,
+            event,
+            kind=kind,
+            user_id=user_id,
+            subject_id=subject_id,
+            subject_name=subject_name,
+            avatar_url=avatar_url,
+            with_at=with_at,
+            suffix=suffix,
         )
 
-        avatar_url = (
-            f"https://q4.qlogo.cn/headimg_dl?dst_uin={target_id}&spec=100"
-        )
+    # ---------- 动态指令：今日{身份} / 抽{身份} ----------
 
-        text_content = f"  你的今日{kind}是：\n"
-
-        chain = [
-            Comp.At(qq=user_id),
-            Comp.Plain(text_content),
-            Comp.Image.fromURL(avatar_url),
-        ]
-
-        if with_at:
-            chain.append(Comp.At(qq=target_id))
-            chain.append(Comp.Plain("​"))
-        else:
-            chain.append(Comp.Plain(target_name))
-
-        yield event.chain_result(chain)
-
-    # ---------- 动态指令分发 ----------
-
-    @filter.regex(r'^(?:今日(?!身份榜单)|抽)(.+?)(@?)$')
+    @filter.regex(r"^(?:今日(?!身份榜单|身份帮助)|抽)")
     async def on_dynamic_draw(self, event: AstrMessageEvent):
-        """
-        动态匹配「今日{身份}」「抽{身份}」指令。
-        如果身份已在配置中则执行抽取，否则跳过。
-        """
-        text = event.message_str.strip()
-        m = re.match(r'^(?:今日|抽)(.+?)(@?)$', text)
-        if not m:
+        text = self._normalize_text(event.get_message_str())
+        match = re.match(r"^(?:今日|抽)(.+?)(@?)$", text)
+        if not match:
+            return
+        identity = match.group(1).strip()
+        if not identity:
+            return
+        if identity not in self._identities():
+            return
+        if not self._keyword_allowed(event):
             return
 
-        identity_name = m.group(1)
-        with_at = bool(m.group(2))
+        with_at = bool(match.group(2))
+        if not with_at and bool(self.config.get("at_subject_default", False)):
+            with_at = True
 
-        identities = self.config.get("identities", [])
-        if identity_name not in identities:
-            return
-
-        async for r in self._draw_identity_common(
-            event, kind=identity_name, with_at=with_at
-        ):
-            yield r
+        async for result in self._draw_one(event, identity, with_at):
+            yield result
+        event.stop_event()
 
     # ---------- 一次性抽取所有身份 ----------
 
-    @filter.command("来随机吧")
+    @filter.command("来随机吧", alias={"抽取全部身份", "lssjb"})
     async def roll_all_identities(self, event: AstrMessageEvent):
-        """一次性抽取所有配置身份（每个身份一次）。"""
         if event.is_private_chat():
-            yield event.plain_result("该功能仅在群聊中可用哦~")
+            yield text_result(event, "该功能仅在群聊中可用哦~")
             return
 
-        user_id = event.get_sender_id()
-        group_id = event.get_group_id()
-        bot_id = event.get_self_id()
+        group_id = str(event.get_group_id() or "")
+        user_id = str(event.get_sender_id() or "")
         if not group_id:
-            yield event.plain_result("无法获取群组信息")
+            yield text_result(event, "无法获取群组信息")
             return
 
-        identities = self.config.get("identities", [])
+        identities = self._identities()
         if not identities:
-            yield event.plain_result("暂无配置身份，请在插件面板中添加身份角色。")
+            yield text_result(event, "暂无配置身份，请在插件面板中添加身份角色。")
             return
 
-        # 查询今日已抽取的身份记录
-        if self._is_new_day():
-            self._reset_daily_records()
-        self._cursor.execute(
-            "SELECT * FROM draw_records "
-            "WHERE group_id=? AND user_id=? "
-            "AND date(created_at)=date('now','localtime') "
-            "ORDER BY created_at",
-            (group_id, user_id),
-        )
-        drawn_records = {row["kind"]: row for row in self._cursor.fetchall()}
+        limit = self._daily_limit()
+        drawn = self.store.today_user_records(group_id, user_id)
+        drawn_kinds = {
+            kind
+            for kind in identities
+            if self.store.count_today(group_id, user_id, kind) >= limit
+        }
+        to_draw = [kind for kind in identities if kind not in drawn_kinds]
 
-        # 过滤出尚未抽取的身份
-        to_draw = [i for i in identities if i not in drawn_records]
+        previous = [
+            (kind, self._resolve_name(event, str(drawn[kind]["subject_id"]), str(drawn[kind]["subject_name"])))
+            for kind in identities
+            if kind in drawn_kinds and drawn.get(kind)
+        ]
 
         if not to_draw:
-            # 已抽满所有身份，列出已有身份
-            parts = ["你今天已经抽满了所有身份，明天再来吧~\n\n当前拥有的身份："]
-            for identity in identities:
-                r = drawn_records[identity]
-                parts.append(f"✅ {identity}: {r['subject_name']}")
-            yield event.plain_result("\n".join(parts))
+            lines = ["你今天已经抽满了所有身份，明天再来吧~", "", "当前拥有的身份："]
+            for kind, name in previous:
+                lines.append(f"✅ {kind}：{name}")
+            yield text_result(event, "\n".join(lines))
             return
 
-        members = await self._get_group_members(event)
-        if not members:
-            yield event.plain_result("暂时无法获取群成员列表")
+        pool = await self._candidates(event, user_id, to_draw[0])
+        if not pool:
+            yield text_result(event, self._empty_pool_hint(event))
             return
 
-        excluded = {str(uid) for uid in self.config.get("excluded_users", [])}
-        excluded.add(str(bot_id))
-        excluded.add(str(user_id))
+        rows: list[dict] = []
+        for kind in to_draw:
+            candidates = pool
+            if self._unique_subject():
+                used = self.store.subject_used_today(group_id, kind)
+                filtered = [item for item in candidates if item["user_id"] not in used]
+                if filtered:
+                    candidates = filtered
+            target = pick(
+                candidates,
+                active_days=self._active_days(),
+                active_ratio=self._active_ratio(),
+            )
+            if target is None:
+                continue
+            subject_id = str(target["user_id"])
+            subject_name = self._resolve_name(event, subject_id, target.get("name") or "")
+            self.store.add(
+                group_id=group_id,
+                user_id=user_id,
+                subject_id=subject_id,
+                subject_name=subject_name,
+                with_at=False,
+                kind=kind,
+                platform=str(event.get_platform_name() or ""),
+            )
+            rows.append(
+                {
+                    "kind": kind,
+                    "name": subject_name,
+                    "avatar": self.profiles.avatar_url(self, event, subject_id),
+                }
+            )
 
-        available = [
-            m for m in members if str(m.get("user_id", "")) not in excluded
-        ]
-        if not available:
-            yield event.plain_result("群里没有可以抽取的成员哦~")
+        if not rows:
+            yield text_result(event, "这次没抽到人，稍后再试试吧~")
             return
 
-        results = []
-        for identity in to_draw:
-            target = self._pick_member(available)
-            target_id = target.get("user_id")
-            target_name = (
-                target.get("card")
-                or target.get("nickname")
-                or f"用户{target.get('user_id')}"
-            )
-            self._add_record(
-                group_id, user_id, str(target_id), target_name, False, kind=identity
-            )
-            results.append(
-                {"label": identity, "id": target_id, "name": target_name}
-            )
-
-        header = "为你一次性抽取的今日身份如下：\n"
-        chain = [Comp.At(qq=user_id), Comp.Plain(header)]
-
-        for r in results:
-            avatar_url = (
-                f"https://q4.qlogo.cn/headimg_dl?dst_uin={r['id']}&spec=100"
-            )
-            chain.append(Comp.Image.fromURL(avatar_url))
-            chain.append(Comp.Plain(f" {r['label']}: {r['name']}\n"))
-
-        # 展示之前已拥有的身份
-        if drawn_records:
-            chain.append(Comp.Plain("\n你已拥有的身份：\n"))
-            for identity in identities:
-                if identity in drawn_records:
-                    r = drawn_records[identity]
-                    chain.append(Comp.Plain(f"✅ {identity}: {r['subject_name']}\n"))
-
-        yield event.chain_result(chain)
+        yield batch_result(
+            self, event, user_id=user_id, rows=rows, previous=previous
+        )
+        event.stop_event()
 
     # ---------- 今日身份概览 ----------
 
-    @filter.command("我的身份")
+    @filter.command("我的身份", alias={"查看身份", "wdsf", "myidentity"})
     async def show_today_identities(self, event: AstrMessageEvent):
-        """显示你今天抽到的所有身份状态。"""
         if event.is_private_chat():
-            yield event.plain_result("此功能仅在群聊中可用哦~")
+            yield text_result(event, "此功能仅在群聊中可用哦~")
             return
 
-        user_id, group_id = event.get_sender_id(), event.get_group_id()
+        group_id = str(event.get_group_id() or "")
+        user_id = str(event.get_sender_id() or "")
         if not group_id:
-            yield event.plain_result("无法获取群组信息")
+            yield text_result(event, "无法获取群组信息")
             return
-        if self._is_new_day():
-            self._reset_daily_records()
 
-        identities = self.config.get("identities", [])
+        identities = self._identities()
         if not identities:
-            yield event.plain_result("暂无配置身份。")
+            yield text_result(event, "暂无配置身份。")
             return
 
-        self._cursor.execute(
-            "SELECT * FROM draw_records "
-            "WHERE group_id=? AND user_id=? "
-            "AND date(created_at)=date('now','localtime') "
-            "ORDER BY created_at",
-            (group_id, user_id),
-        )
-        drawn = {row["kind"]: row for row in self._cursor.fetchall()}
-
-        parts = ["你今天的身份状态："]
-        for identity in identities:
-            if identity in drawn:
-                r = drawn[identity]
-                parts.append(f"✅ {identity}: {r['subject_name']}")
+        drawn = self.store.today_user_records(group_id, user_id)
+        lines = ["你今天的身份状态："]
+        for kind in identities:
+            record = drawn.get(kind)
+            if record:
+                name = self._resolve_name(
+                    event, str(record["subject_id"]), str(record["subject_name"])
+                )
+                lines.append(f"✅ {kind}：{name}")
             else:
-                parts.append(f"⬜ {identity}: 未抽取")
-
-        yield event.plain_result("\n".join(parts))
+                lines.append(f"⬜ {kind}：未抽取")
+        yield text_result(event, "\n".join(lines))
 
     # ---------- 今日身份榜单 ----------
 
-    @filter.regex(r"^今日身份榜单(.*)$")
-    async def show_leaderboard(self, event: AstrMessageEvent, match):
-        """显示今日指定身份的抽取关系榜。"""
+    @filter.regex(r"^今日身份榜单")
+    async def show_leaderboard(self, event: AstrMessageEvent):
         if event.is_private_chat():
-            yield event.plain_result("此功能仅在群聊中可用哦~")
+            yield text_result(event, "此功能仅在群聊中可用哦~")
             return
 
-        target = match.group(1).strip()
+        text = self._normalize_text(event.get_message_str())
+        target = text[len("今日身份榜单") :].strip()
+
+        identities = self._identities()
         if not target:
-            identities = self.config.get("identities", [])
             hint = "、".join(identities) if identities else "（暂无配置身份）"
-            yield event.plain_result(
-                f"请在指令后加上身份名称，如：今日身份榜单 老婆\n"
-                f"当前可查：{hint}"
+            yield text_result(
+                event,
+                f"请在指令后加上身份名称，如：今日身份榜单 老婆\n当前可查：{hint}",
             )
             return
 
-        group_id = event.get_group_id()
+        group_id = str(event.get_group_id() or "")
         if not group_id:
-            yield event.plain_result("无法获取群组信息")
+            yield text_result(event, "无法获取群组信息")
             return
-        if self._is_new_day():
-            self._reset_daily_records()
-
-        identities = self.config.get("identities", [])
-        if target not in identities:
-            yield event.plain_result(f"「{target}」不在已配置的身份列表中。")
+        if identities and target not in identities:
+            yield text_result(event, f"「{target}」不在已配置的身份列表中。")
             return
 
-        # 查询今日该身份的所有抽取记录
-        self._cursor.execute(
-            "SELECT user_id, subject_id, subject_name FROM draw_records "
-            "WHERE group_id=? AND kind=? "
-            "AND date(created_at)=date('now','localtime') "
-            "ORDER BY created_at",
-            (group_id, target),
-        )
-        rows = self._cursor.fetchall()
-
+        rows = self.store.today_group_records(group_id, target)
         if not rows:
-            yield event.plain_result(f"🏆 {target} 榜单\n\n今日暂无记录")
+            yield text_result(event, f"🏆 {target} 榜单\n\n今日暂无记录")
             return
 
-        # 构建昵称映射
-        user_names = {}
+        names = self.store.names_in_group(group_id)
+        grouped: dict[str, list[str]] = defaultdict(list)
         for row in rows:
-            user_names[row["subject_id"]] = row["subject_name"]
+            subject_id = str(row["subject_id"])
+            subject_name = self._resolve_name(event, subject_id, str(row["subject_name"]))
+            drawer_name = self._resolve_name(event, str(row["user_id"]), names.get(str(row["user_id"]), ""))
+            grouped[subject_name].append(drawer_name)
 
-        # 补充发起者昵称
-        drawer_ids = list({row["user_id"] for row in rows})
-        for uid in drawer_ids:
-            if uid not in user_names:
-                self._cursor.execute(
-                    "SELECT subject_name FROM draw_records "
-                    "WHERE group_id=? AND user_id=? "
-                    "ORDER BY created_at DESC LIMIT 1",
-                    (group_id, uid),
-                )
-                r = self._cursor.fetchone()
-                if r:
-                    user_names[uid] = r["subject_name"]
-
-        # 按 subject 分组：{被抽中者: [抽到TA的人, ...]}
-        subjects = defaultdict(list)
-        for row in rows:
-            subject_name = user_names.get(row["subject_id"], row["subject_id"])
-            drawer_name = user_names.get(row["user_id"], row["user_id"])
-            subjects[subject_name].append(drawer_name)
-
-        # 按被抽中次数排序
-        sorted_subjects = sorted(subjects.items(), key=lambda x: -len(x[1]))
-
+        ordered = sorted(grouped.items(), key=lambda item: -len(item[1]))
         lines = [f"🏆 {target} 榜单", ""]
-        for subject, drawers in sorted_subjects:
-            names = "、".join(drawers)
-            lines.append(f"{names} 的{target}是 {subject}")
+        for subject_name, drawers in ordered:
+            lines.append(f"{'、'.join(drawers)} 的{target}是 {subject_name}")
+        yield text_result(event, "\n".join(lines))
 
-        yield event.plain_result("\n".join(lines))
+    # ---------- 成员池诊断（官机取名排障用） ----------
+
+    @filter.permission_type(filter.PermissionType.ADMIN)
+    @filter.command("成员池", alias={"查看成员池", "群友池"})
+    async def show_member_pool(self, event: AstrMessageEvent):
+        if event.is_private_chat():
+            yield text_result(event, "此功能仅在群聊中可用哦~")
+            return
+
+        platform = str(event.get_platform_name() or "")
+        total, samples = pool_snapshot(self.profiles, event)
+        group_name = self.profiles.group_name(event) or "（未获取到群名）"
+
+        lines = [
+            "📋 成员资料缓存",
+            f"平台：{platform}",
+            f"群：{group_name}",
+            f"已记录成员：{total} 人",
+        ]
+        if is_qq_official(event):
+            lines.append("说明：QQ 官方机器人只能被动记录发言者与被 @ 的成员。")
+        if samples:
+            lines.append("")
+            lines.append("最近记录：")
+            lines.extend(f"• {item}" for item in samples)
+        else:
+            lines.append("")
+            lines.append("还没有记录到任何成员，让大家先聊几句吧~")
+        yield text_result(event, "\n".join(lines))
+
+    @filter.permission_type(filter.PermissionType.ADMIN)
+    @filter.command("重置成员池", alias={"清空成员池"})
+    async def reset_member_pool(self, event: AstrMessageEvent):
+        if event.is_private_chat():
+            yield text_result(event, "此功能仅在群聊中可用哦~")
+            return
+        entry = self.profiles.group_entry(event)
+        if not entry:
+            yield text_result(event, "本群还没有成员资料缓存。")
+            return
+        count = len(entry.get("users", {}))
+        entry["users"] = {}
+        self.profiles.flush()
+        yield text_result(event, f"已清空本群成员资料缓存（{count} 人）。")
 
     # ---------- 管理 ----------
 
     @filter.permission_type(filter.PermissionType.ADMIN)
-    @filter.command("重置记录")
+    @filter.command("重置记录", alias={"重置今日记录"})
     async def reset_records(self, event: AstrMessageEvent):
-        """管理员命令：重置今日所有抽取记录。"""
-        self._cursor.execute(
-            "DELETE FROM draw_records WHERE date(created_at)=date('now','localtime')"
-        )
-        self._conn.commit()
-        self._reset_daily_records()
-        yield event.plain_result("今日抽取记录已重置！")
+        deleted = self.store.reset_today()
+        yield text_result(event, f"今日抽取记录已重置！（清理 {deleted} 条）")
 
-    @filter.command("今日身份帮助")
+    @filter.command("今日身份帮助", alias={"身份帮助"})
     async def show_help(self, event: AstrMessageEvent):
-        """显示插件帮助。"""
-        identities = self.config.get("identities", [])
-        active_days = self.config.get("active_days", 0)
-        active_status = f"已启用（{active_days} 天，90% 优先抽活跃成员）" if active_days > 0 else "已关闭"
-        excluded_count = len(self.config.get("excluded_users", []))
+        identities = self._identities()
+        active_days = self._active_days()
+        active_ratio = self._active_ratio()
+        excluded_count = len(self.config.get("excluded_users", []) or [])
+        platform = str(event.get_platform_name() or "")
 
         identity_cmds = "\n".join(
-            f"    • 今日{iden} / 抽{iden} - 抽取{iden}（不带@）\n"
-            f"    • 今日{iden}@ / 抽{iden}@ - 抽取{iden}并 @ 对方"
-            for iden in identities
+            f"    • 今日{name} / 抽{name} - 抽取{name}（不带 @）\n"
+            f"    • 今日{name}@ / 抽{name}@ - 抽取{name}并 @ 对方"
+            for name in identities
+        )
+        active_text = (
+            f"已启用（近 {active_days} 天，{active_ratio}% 概率优先抽活跃群友）"
+            if active_days > 0 and active_ratio > 0
+            else "已关闭（纯随机）"
         )
 
-        help_text = f"""=== 随机抽身份 帮助 v1.6.2 ===
+        help_text = f"""=== 随机抽身份 帮助 {PLUGIN_VERSION} ===
 
 🎯 已配置身份（{len(identities)} 个）：
 {identity_cmds if identity_cmds else "    （暂无配置，请在插件面板中添加身份角色）"}
@@ -578,25 +522,42 @@ class RandomIdentityPlugin(Star):
     • 我的身份 - 查看你今天所有身份的抽取状态
     • 来随机吧 - 一次性抽取所有尚未抽取的身份
     • 今日身份榜单 XX - 查看指定身份今日抽取关系
-    • 重置记录 - 管理员专用，重置今日记录
+    • 成员池 - 管理员查看本群已记录的成员资料
+    • 重置成员池 - 管理员清空本群成员资料缓存
+    • 重置记录 - 管理员重置今日记录
 
 📝 使用说明：
-    • 每人每天每个身份最多抽取 1 次
+    • 每人每天每个身份最多抽取 {self._daily_limit()} 次
     • 结果会附带被抽中成员的头像
     • 自动排除 Bot、发起者本人以及配置中指定的排除用户
-    • 每日 0 点自动重置
 
 ⚙️ 当前配置：
     • 身份列表：{'、'.join(identities) if identities else '（空）'}
+    • 活跃抽取：{active_text}
     • 排除用户：{excluded_count} 个
-"""
-        yield event.plain_result(help_text)
+    • 当前平台：{platform}"""
 
-    # ---------- 清理 ----------
+        if is_qq_official(event):
+            help_text += """
+
+💡 QQ 官方机器人说明：
+    • 官方协议没有「获取群成员列表」接口，插件只能被动记录发过言的群友
+    • 群友发言、被 @ 后才会进入抽取池，人数会随着聊天慢慢变多
+    • 用「成员池」指令可以查看目前收集到的成员"""
+        yield text_result(event, help_text)
+
+    # ---------- 生命周期 ----------
 
     async def terminate(self):
         try:
-            self._conn.close()
-            logger.info("随机抽身份插件资源已清理完毕")
-        except Exception as e:
-            logger.error(f"插件终止时出现错误: {e}")
+            self.profiles.flush()
+        except Exception as exc:
+            logger.warning(f"保存成员资料缓存失败: {exc}")
+        try:
+            self.store.close()
+        except Exception as exc:
+            logger.warning(f"关闭数据库失败: {exc}")
+        logger.info("随机抽身份插件资源已清理完毕")
+
+
+__all__ = ["RandomIdentityPlugin"]

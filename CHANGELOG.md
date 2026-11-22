@@ -1,5 +1,44 @@
 # 更新日志
 
+## v2.0.0 (2026-11-22)
+
+### 重大更新：支持 QQ 官方机器人
+
+- **官机取名问题解决**：QQ 官方协议没有「获取群成员列表」接口，旧版在该平台下永远提示
+  "暂时无法获取群成员列表"。现在改为**被动累积**：监听群消息，把发送者与被 @ 成员的
+  `openid` / 群名片 / 昵称 / 头像写入本地缓存，抽取时用这份缓存当成员池
+  （思路参考 `astrbot-plugin-wifepicker`）
+- 拿不到名字的成员使用稳定代号 `群友-XXXXXXXX`（群 + openid 哈希），不再是空白
+- 新增 `成员池` / `重置成员池` 管理指令，方便确认官机到底记录到了谁
+
+### 修复
+
+- 修复 `_pick_member` 无限递归：`active_days` 设为 0（默认关闭活跃）时必然 `RecursionError`
+- 修复官机头像：旧版用 `q4.qlogo.cn?dst_uin=openid` 拼出坏图，改为
+  `thirdqq.qlogo.cn/qqapp/{appid}/{openid}/640`
+- 修复官机 `@` 与图片不显示：官机回复改为原生 Markdown（`<qqbot-at-user>`/@ 组件 + markdown 图片），
+  避免 `Image` 组件把消息切成富媒体后 markdown 失效
+- 修复指令解析：先剥离 `<qqbot-at-user>` / `<@!openid>` / `[CQ:at]` 标记，避免官机 @ 干扰匹配
+- 修复抽取后未 `stop_event()` 导致可能继续走 LLM 回复
+- 移除无效的「每日重置」meta 记录逻辑（统计本来就按 `date()` 过滤）
+
+### 优化
+
+- 代码拆分为 `src/` 分层：`store`（路径/JSON）、`db`（SQLite）、`profiles`（成员资料）、
+  `members`（成员池）、`picker`（加权抽取）、`render`（分平台渲染）
+- 活跃抽取参数可配：`active_days` + `active_ratio`（之前比例写死 90%）
+- 新增 `daily_limit`、`subject_unique_per_day`、`at_subject_default`、`keyword_trigger_enabled`、
+  `show_avatar`、`profile_retention_days`、`max_members_per_group` 等配置项
+- OneBot 平台抽取前会拉取真实成员表，自动剔除已退群的人
+- 成员资料缓存带容量上限与过期清理，JSON 写入改为原子替换
+- 新增 Discord 成员表支持
+- 所有指令补充别名
+
+### 数据兼容
+
+- 沿用 `data/plugin_data/随机抽身份/identity_records.db`，表结构只新增 `platform` 列，
+  老库自动 `ALTER TABLE` 升级，历史记录不丢
+
 ## v1.6.0 (2026-10-02)
 
 ### 功能
