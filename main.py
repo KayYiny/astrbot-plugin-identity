@@ -29,13 +29,14 @@ from .src.profiles import (
 from .src.render import batch_result, draw_result, text_result
 from .src.store import SCHEMA_VERSION, get_data_dir, migrate_legacy_data
 
-PLUGIN_VERSION = "v2.0.1"
+PLUGIN_VERSION = "v2.0.2"
 
 # 官机默认只推送 @机器人 的消息；这条提示会在"池子空"时直接告诉用户怎么改。
 MESSAGE_SCOPE_HINT = (
-    "解决办法：手机 QQ → 打开该群 → 右上角设置 → 机器人 → "
+    "解决办法：在群聊里点机器人头像 → 资料页右上角「...」/「设置」→ "
     "把「机器人可获取的群聊消息范围」改为「获取群内全部消息」，然后重启机器人。\n"
-    "（Webhook 模式还需在 QQ 开放平台回调里勾选群事件 GROUP_MESSAGE_CREATE）"
+    "（需要最新版手机 QQ，通常要群主才能改；Webhook 模式还需在开放平台回调里勾选 GROUP_MESSAGE_CREATE）\n"
+    "改不了也没关系：让群友各自 @我 随便说一句话，每个人就会被记录进池子。"
 )
 
 # 官机 / 部分适配器会把 @ 变成可见标记，解析指令前先清掉。
@@ -44,6 +45,19 @@ _AT_MARKUP = (
     re.compile(r"<@!?[A-Za-z0-9_\-]+>"),
     re.compile(r"\[CQ:at,qq=[^\]]*\]"),
 )
+
+
+def _register_observer(func):
+    """用较高优先级注册消息监听。
+
+    AstrBot 按 ``extras_configs['priority']`` 降序执行 handler，而任意插件调用
+    ``event.stop_event()`` 都会让后面的 handler 全部跳过。成员资料是"漏一条就少
+    一个人"的数据，因此把监听器排到最前面；顺带兼容不接受 priority 参数的旧版本。
+    """
+    try:
+        return filter.event_message_type(filter.EventMessageType.ALL, priority=100)(func)
+    except TypeError:
+        return filter.event_message_type(filter.EventMessageType.ALL)(func)
 
 
 class RandomIdentityPlugin(Star):
@@ -129,7 +143,7 @@ class RandomIdentityPlugin(Star):
 
     # ---------- 消息监听：累积成员资料 ----------
 
-    @filter.event_message_type(filter.EventMessageType.ALL)
+    @_register_observer
     async def observe_members(self, event: AstrMessageEvent) -> None:
         """记录群成员资料与活跃时间；官机取名完全依赖这一步。"""
         if event.is_private_chat() or not event.get_group_id():
