@@ -29,7 +29,14 @@ from .src.profiles import (
 from .src.render import batch_result, draw_result, text_result
 from .src.store import SCHEMA_VERSION, get_data_dir, migrate_legacy_data
 
-PLUGIN_VERSION = "v2.0.0"
+PLUGIN_VERSION = "v2.0.1"
+
+# 官机默认只推送 @机器人 的消息；这条提示会在"池子空"时直接告诉用户怎么改。
+MESSAGE_SCOPE_HINT = (
+    "解决办法：手机 QQ → 打开该群 → 右上角设置 → 机器人 → "
+    "把「机器人可获取的群聊消息范围」改为「获取群内全部消息」，然后重启机器人。\n"
+    "（Webhook 模式还需在 QQ 开放平台回调里勾选群事件 GROUP_MESSAGE_CREATE）"
+)
 
 # 官机 / 部分适配器会把 @ 变成可见标记，解析指令前先清掉。
 _AT_MARKUP = (
@@ -151,14 +158,36 @@ class RandomIdentityPlugin(Star):
         fallback = fallback or self.store.latest_known_name(group_id, str(user_id))
         return self.profiles.display_name(event, user_id, fallback=fallback)
 
-    def _empty_pool_hint(self, event: AstrMessageEvent) -> str:
-        if is_qq_official(event):
+    def _empty_pool_hint(self, event: AstrMessageEvent, user_id: str = "") -> str:
+        """候选为空时给出准确原因，而不是笼统的"没数据"。"""
+        if not is_qq_official(event):
+            return "暂时无法获取群成员列表，请确保 Bot 有相应权限（如 OneBot 的群成员读取权限）。"
+
+        users = self.profiles.users(event)
+        if not users:
             return (
-                "群里还没有收集到成员资料。\n"
-                "QQ 官方机器人没有「获取群成员列表」的接口，插件只能在群友发言后自动记录。\n"
-                "让大家先在群里随便聊几句，然后再来抽吧~"
+                "本群还没有记录到任何成员。\n"
+                "QQ 官方机器人没有群成员列表接口，插件只能记录「平台推送给机器人的消息」。\n"
+                + MESSAGE_SCOPE_HINT
             )
-        return "暂时无法获取群成员列表，请确保 Bot 有相应权限（如 OneBot 的群成员读取权限）。"
+
+        excluded = self._excluded_ids(user_id, str(event.get_self_id() or ""))
+        others = [
+            uid for uid in users if str(uid) != str(user_id or "") and str(uid) not in excluded
+        ]
+        if not others:
+            return (
+                "本群目前只记录到你自己（和机器人本身），没有其他群友可以抽。\n"
+                "原因：机器人现在只收到了「@机器人」的消息，其他群友的普通发言没有被推送给机器人"
+                "（QQ 官方机器人的默认档位）。\n\n" + MESSAGE_SCOPE_HINT + "\n"
+                "改好并重启机器人后，群友正常聊天就会被自动记录。\n"
+                "临时办法：让大家发消息时 @ 一下我，或发「@我 + @某个群友」的消息。"
+            )
+
+        return (
+            f"本群已记录 {len(users)} 人，但当前没有可用候选"
+            "（可能都被排除用户列表挡住了）。可用「成员池」指令查看明细。"
+        )
 
     # ---------- 核心抽取 ----------
 
@@ -209,12 +238,12 @@ class RandomIdentityPlugin(Star):
 
         pool = await self._candidates(event, user_id, kind)
         if not pool:
-            yield text_result(event, self._empty_pool_hint(event))
+            yield text_result(event, self._empty_pool_hint(event, user_id))
             return
 
         target = pick(pool, active_days=self._active_days(), active_ratio=self._active_ratio())
         if target is None:
-            yield text_result(event, self._empty_pool_hint(event))
+            yield text_result(event, self._empty_pool_hint(event, user_id))
             return
 
         subject_id = str(target["user_id"])
@@ -316,7 +345,7 @@ class RandomIdentityPlugin(Star):
 
         pool = await self._candidates(event, user_id, to_draw[0])
         if not pool:
-            yield text_result(event, self._empty_pool_hint(event))
+            yield text_result(event, self._empty_pool_hint(event, user_id))
             return
 
         rows: list[dict] = []
@@ -461,7 +490,17 @@ class RandomIdentityPlugin(Star):
             f"已记录成员：{total} 人",
         ]
         if is_qq_official(event):
-            lines.append("说明：QQ 官方机器人只能被动记录发言者与被 @ 的成员。")
+            excluded = self._excluded_ids(
+                str(event.get_sender_id() or ""), str(event.get_self_id() or "")
+            )
+            usable = len([uid for uid in self.profiles.users(event) if uid not in excluded])
+            lines.append(f"可用于抽取：{usable} 人（已排除发起者/Bot/配置项）")
+            if total <= 1:
+                lines.append("")
+                lines.append("⚠️ 只记录到很少的成员，说明机器人还没收到其他群友的普通发言。")
+                lines.append(MESSAGE_SCOPE_HINT)
+            else:
+                lines.append("说明：机器人只能记录平台推送给它的消息。")
         if samples:
             lines.append("")
             lines.append("最近记录：")
@@ -538,11 +577,12 @@ class RandomIdentityPlugin(Star):
     • 当前平台：{platform}"""
 
         if is_qq_official(event):
-            help_text += """
+            help_text += f"""
 
 💡 QQ 官方机器人说明：
     • 官方协议没有「获取群成员列表」接口，插件只能被动记录发过言的群友
-    • 群友发言、被 @ 后才会进入抽取池，人数会随着聊天慢慢变多
+    • 默认档位下机器人只收到「@机器人」的消息，别的群友说话它收不到
+    • {MESSAGE_SCOPE_HINT}
     • 用「成员池」指令可以查看目前收集到的成员"""
         yield text_result(event, help_text)
 

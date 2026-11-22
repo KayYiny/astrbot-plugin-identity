@@ -13,6 +13,7 @@ QQ 官方机器人（``qq_official`` / ``qq_official_webhook``）没有「获取
 """
 
 import hashlib
+import re
 import time
 from typing import Any
 from urllib.parse import quote
@@ -119,6 +120,25 @@ def _iter_mentions(event) -> list:
     if not isinstance(mentions, (list, tuple)):
         return []
     return list(mentions)
+
+
+# 官机 content 里 @ 会被替换成 <@openid>；mentions 字段在 AT 事件下常被平台裁空，
+# 所以再从正文里捞一遍作为兜底。
+_CONTENT_MENTION = re.compile(r"<@!?([A-Za-z0-9_\-]{2,})>")
+
+
+def _iter_content_mentions(event) -> list[str]:
+    raw = _raw_message(event)
+    content = _value(raw, "content")
+    if not isinstance(content, str):
+        content = _value(_value(raw, "raw_data"), "content")
+    if not isinstance(content, str):
+        content = getattr(event, "get_message_str", lambda: "")() or ""
+    ids = []
+    for openid in _CONTENT_MENTION.findall(content or ""):
+        if openid and openid.lower() != "all" and openid not in ids:
+            ids.append(openid)
+    return ids
 
 
 def _appid_from_event(event) -> str:
@@ -333,6 +353,8 @@ class ProfileCache:
             ) or changed
 
         if self.collect_mentions and needs_profile_cache(event):
+            self_id = str(event.get_self_id() or "")
+            seen_ids: set[str] = set()
             for mention in _iter_mentions(event):
                 if bool(_value(mention, "is_you", False)) or bool(_value(mention, "bot", False)):
                     continue
@@ -342,8 +364,9 @@ class ProfileCache:
                     or _value(mention, "user_openid")
                     or ""
                 )
-                if not mention_id or mention_id == str(event.get_self_id() or ""):
+                if not mention_id or mention_id == self_id:
                     continue
+                seen_ids.add(mention_id)
                 changed = self._remember(
                     event,
                     mention_id,
@@ -351,6 +374,17 @@ class ProfileCache:
                     card=_value(mention, "member_nickname") or _value(mention, "card"),
                     avatar=_value(mention, "avatar"),
                     appid=appid,
+                    # 被 @ 不等于本人发言，不刷新活跃时间，只进入候选池
+                    touch=False,
+                ) or changed
+
+            # mentions 被平台裁空时，从正文的 <@openid> 兜底（只知道 id，不知道名字）
+            for mention_id in _iter_content_mentions(event):
+                if mention_id == self_id or mention_id in seen_ids:
+                    continue
+                seen_ids.add(mention_id)
+                changed = self._remember(
+                    event, mention_id, appid=appid, touch=False
                 ) or changed
 
         name = self.group_name(event)
