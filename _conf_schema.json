@@ -2,8 +2,10 @@
     "identities": {
         "type": "list",
         "title": "身份角色列表",
-        "description": "每行填写一个身份名称。填好后即可使用「今日{名称}」或「抽{名称}」指令来抽取。每个身份每天只能抽取一次。",
-        "default": [],
+        "description": "每行填写一个身份名称。填好后即可使用「今日{名称}」或「抽{名称}」指令来抽取。",
+        "default": [
+            "老婆"
+        ],
         "items": {
             "type": "string",
             "title": "身份名称"
@@ -12,16 +14,83 @@
     "excluded_users": {
         "type": "list",
         "title": "排除用户列表",
-        "description": "在此列表中的QQ号将不会被抽中。请每行填写一个QQ号。",
+        "description": "在此列表中的用户不会被抽中。OneBot 平台填 QQ 号，QQ 官方机器人填 openid（可用「成员池」指令查看）。",
         "default": [],
         "items": {
-            "type": "string"
+            "type": "string",
+            "title": "用户 ID"
         }
     },
     "active_days": {
         "type": "int",
         "title": "活跃天数",
-        "description": "多少天内有发言算活跃群友。设为 0 关闭活跃概率抽取。启用后 70% 概率抽活跃群友，30% 抽不活跃的。",
+        "description": "多少天内有发言算活跃群友。设为 0 表示关闭活跃权重（纯随机）。",
         "default": 7
+    },
+    "active_ratio": {
+        "type": "int",
+        "title": "活跃优先概率(%)",
+        "description": "开启活跃天数后，多大比例的概率优先从活跃群友中抽取。100 表示完全只抽活跃群友。",
+        "default": 90
+    },
+    "daily_limit": {
+        "type": "int",
+        "title": "每个身份每日可抽次数",
+        "description": "每个用户每天对每个身份最多抽取几次。默认 1。",
+        "default": 1
+    },
+    "subject_unique_per_day": {
+        "type": "bool",
+        "title": "同一天不重复抽到同一人",
+        "description": "开启后，同一身份当天不会重复抽到已经被抽中过的群友（人不够时会自动放宽）。",
+        "default": false
+    },
+    "at_subject_default": {
+        "type": "bool",
+        "title": "默认 @ 被抽中者",
+        "description": "开启后「今日老婆」默认就会 @ 对方；关闭时需要在指令末尾加 @ 才会 @ 人。",
+        "default": false
+    },
+    "keyword_trigger_enabled": {
+        "type": "bool",
+        "title": "免唤醒触发",
+        "description": "开启后群里直接发「今日老婆」就会响应，不需要先 @ Bot。关闭后必须 @ Bot 或使用指令前缀。",
+        "default": true
+    },
+    "show_avatar": {
+        "type": "bool",
+        "title": "显示头像",
+        "description": "是否在抽取结果中附带被抽中群友的头像。",
+        "default": true
+    },
+    "profile_retention_days": {
+        "type": "int",
+        "title": "成员资料保留天数",
+        "description": "多久没有发言的群友会从成员池中清理掉。QQ 官方机器人靠这份资料取名，建议 30~90 天。",
+        "default": 60
+    },
+    "max_members_per_group": {
+        "type": "int",
+        "title": "每群最多记录成员数",
+        "description": "成员资料缓存的容量上限，超出后按最近活跃时间淘汰。",
+        "default": 500
+    },
+    "qq_official_collect_mentions": {
+        "type": "bool",
+        "title": "记录被 @ 的成员",
+        "description": "QQ 官方机器人除了记录发言者，是否连消息里被 @ 的成员一并记录进成员池。建议开启。",
+        "default": true
+    },
+    "qq_official_markdown": {
+        "type": "bool",
+        "title": "QQ官方使用 Markdown 回复",
+        "description": "开启后可正常 @ 群友并内嵌头像。若机器人未开通 markdown 权限导致显示异常，可关闭改用纯文本。",
+        "default": true
+    },
+    "qq_official_appid": {
+        "type": "string",
+        "title": "QQ官方 AppID（可选）",
+        "description": "通常能自动从平台适配器读取。若官机头像显示不出来，可在这里手动填写机器人 AppID。",
+        "default": ""
     }
 }
