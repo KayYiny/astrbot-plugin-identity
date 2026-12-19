@@ -114,6 +114,16 @@ class RecordStore:
             (group_id, kind),
         ).fetchall()
 
+    def today_group_all_records(self, group_id: str) -> list[sqlite3.Row]:
+        """该群今天全部身份的抽取记录（不限 kind），按 id 升序。"""
+        return self.cursor.execute(
+            "SELECT * FROM draw_records "
+            "WHERE group_id=? "
+            "AND date(created_at)=date('now','localtime') "
+            "ORDER BY id ASC",
+            (group_id,),
+        ).fetchall()
+
     def subject_used_today(self, group_id: str, kind: str) -> set[str]:
         rows = self.cursor.execute(
             "SELECT subject_id FROM draw_records "
@@ -188,12 +198,13 @@ class RecordStore:
         return int(deleted or 0)
 
     def prune_kinds(self, keep: list[str]) -> int:
-        """清理面板中已删除身份的历史记录。"""
+        """清理面板中已删除身份的历史记录。
+
+        ``keep`` 为空时不删任何记录：身份列表为空通常只是还没配置（或临时清空），
+        不能据此判定历史记录全部作废。
+        """
         if not keep:
-            self.cursor.execute("DELETE FROM draw_records")
-            deleted = self.cursor.rowcount
-            self.conn.commit()
-            return int(deleted or 0)
+            return 0
         placeholders = ",".join("?" for _ in keep)
         self.cursor.execute(
             f"DELETE FROM draw_records WHERE kind NOT IN ({placeholders})",

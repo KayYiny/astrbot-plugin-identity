@@ -3,9 +3,7 @@
         "type": "list",
         "title": "身份角色列表",
         "description": "每行填写一个身份名称。填好后即可使用「今日{名称}」或「抽{名称}」指令来抽取。",
-        "default": [
-            "老婆"
-        ],
+        "default": [],
         "items": {
             "type": "string",
             "title": "身份名称"
@@ -48,13 +46,13 @@
     "at_subject_default": {
         "type": "bool",
         "title": "默认 @ 被抽中者",
-        "description": "开启后「今日老婆」默认就会 @ 对方；关闭时需要在指令末尾加 @ 才会 @ 人。",
+        "description": "开启后「今日{身份}」默认就会 @ 对方；关闭时需要在指令末尾加 @ 才会 @ 人。",
         "default": false
     },
     "keyword_trigger_enabled": {
         "type": "bool",
         "title": "免唤醒触发",
-        "description": "开启后群里直接发「今日老婆」就会响应，不需要先 @ Bot。关闭后必须 @ Bot 或使用指令前缀。",
+        "description": "开启后群里直接发「今日{身份}」就会响应，不需要先 @ Bot。关闭后必须 @ Bot 或使用指令前缀。",
         "default": true
     },
     "show_avatar": {

@@ -1,4 +1,4 @@
-"""随机抽身份插件 v2.2.0
+"""随机抽身份插件 v2.3.0
 
 最大的变化是**支持 QQ 官方机器人**（``qq_official`` / ``qq_official_webhook``）：
 官方协议没有「获取群成员列表」接口，本插件改为在群里被动累积成员资料
@@ -38,7 +38,7 @@ except Exception as _graph_import_error:  # pragma: no cover - 仅在模块损�
     render_relation_graph = None
     logger.warning(f"关系图模块加载失败，榜单将使用文字版: {_graph_import_error}")
 
-PLUGIN_VERSION = "v2.2.0"
+PLUGIN_VERSION = "v2.3.0"
 
 # 关系图里同一种身份固定同一种颜色；身份多于颜色数时按顺序循环。
 GRAPH_COLORS = (
@@ -472,9 +472,10 @@ class RandomIdentityPlugin(Star):
         index = identities.index(target) if target in identities else 0
         return GRAPH_COLORS[index % len(GRAPH_COLORS)]
 
-    def _leaderboard_text(self, event: AstrMessageEvent, rows: list, target: str) -> str:
-        """文字版榜单（与 v2.1.0 逐字符一致），也是出图失败时的回退。"""
-        names = self.store.names_in_group(str(event.get_group_id() or ""))
+    def _leaderboard_section(
+        self, event: AstrMessageEvent, rows: list, target: str, names: dict
+    ) -> list[str]:
+        """单个身份的文字版榜单行（与 v2.1.0 逐字符一致）。"""
         grouped: dict[str, list[str]] = defaultdict(list)
         for row in rows:
             subject_id = str(row["subject_id"])
@@ -490,15 +491,37 @@ class RandomIdentityPlugin(Star):
         lines = [f"🏆 {target} 榜单", ""]
         for subject_name, drawers in ordered:
             lines.append(f"{'、'.join(drawers)} 的{target}是 {subject_name}")
-        return "\n".join(lines)
+        return lines
 
-    def _relation_graph_payload(self, event: AstrMessageEvent, rows: list, target: str):
-        """把抽取记录转成关系图的 nodes / edges（多对多，不去重不合并）。"""
+    def _leaderboard_text(self, event: AstrMessageEvent, rows: list, target: str) -> str:
+        """文字版榜单，也是出图失败时的回退。
+
+        ``target`` 非空时保持 v2.1.0 的单身份输出逐字符不变；为空时按身份
+        分组输出，每个身份一个小节。
+        """
+        names = self.store.names_in_group(str(event.get_group_id() or ""))
+        if target:
+            return "\n".join(self._leaderboard_section(event, rows, target, names))
+
+        by_kind: dict[str, list] = {}
+        for row in rows:
+            by_kind.setdefault(str(row["kind"]), []).append(row)
+
+        blocks: list[str] = []
+        for kind, kind_rows in by_kind.items():
+            blocks.append("\n".join(self._leaderboard_section(event, kind_rows, kind, names)))
+        return "\n\n".join(blocks)
+
+    def _relation_graph_payload(self, event: AstrMessageEvent, rows: list, target: str = ""):
+        """把抽取记录转成关系图的 nodes / edges（多对多，不去重不合并）。
+
+        颜色与标签按每条记录自己的 ``kind`` 取，多身份时一种身份一种颜色；
+        箭头从被抽中者指向发起者，读作「X 是 Y 的{身份}」。
+        """
         names = self.store.names_in_group(str(event.get_group_id() or ""))
         nodes: list[dict] = []
         seen: set[str] = set()
         edges: list[dict] = []
-        color = self._graph_color(target)
 
         def add_node(user_id: str, fallback: str) -> None:
             user_id = str(user_id or "").strip()
@@ -514,20 +537,31 @@ class RandomIdentityPlugin(Star):
             )
 
         for row in rows:
-            source = str(row["user_id"])
+            drawer = str(row["user_id"])
             subject = str(row["subject_id"])
-            drawer_fallback = str(row["user_name"] or "").strip() or names.get(source, "")
-            add_node(source, drawer_fallback)
+            kind = str(row["kind"])
+            drawer_fallback = str(row["user_name"] or "").strip() or names.get(drawer, "")
+            add_node(drawer, drawer_fallback)
             add_node(subject, str(row["subject_name"]))
             edges.append(
                 {
-                    "source": source,
-                    "target": subject,
-                    "label": target,
-                    "color": color,
+                    "source": subject,
+                    "target": drawer,
+                    "label": kind,
+                    "color": self._graph_color(kind),
                 }
             )
         return nodes, edges
+
+    def _all_identities_hint(self) -> str:
+        """无参数调用时附带的一句提示（示例身份取配置里的第一个）。"""
+        identities = self._identities()
+        if identities:
+            return (
+                "想只看某一个身份？在指令后面加上身份名就行，"
+                f"例如：今日身份榜单 {identities[0]}"
+            )
+        return "想只看某一个身份？在指令后面加上身份名就行。"
 
     async def _send_graph_image(self, event: AstrMessageEvent, png: bytes) -> bool:
         """把 PNG 写成临时文件并单独发出；成功返回 True，失败返回 False。
@@ -574,51 +608,55 @@ class RandomIdentityPlugin(Star):
         target = text[len("今日身份榜单") :].strip()
 
         identities = self._identities()
-        if not target:
-            hint = "、".join(identities) if identities else "（暂无配置身份）"
-            yield text_result(
-                event,
-                f"请在指令后加上身份名称，如：今日身份榜单 老婆\n当前可查：{hint}",
-            )
-            return
 
         # 「今日身份榜单 文字 XX」强制走文字版（出图不可用时的保底入口）
+        # 「今日身份榜单 文字」则强制走全部身份的文字版。
         force_text = False
         if target.startswith("文字") and not (identities and target in identities):
             rest = target[len("文字") :].strip()
-            if rest:
-                force_text = True
-                target = rest
+            force_text = True
+            target = rest
 
         group_id = str(event.get_group_id() or "")
         if not group_id:
             yield text_result(event, "无法获取群组信息")
             return
-        if identities and target not in identities:
+        if target and identities and target not in identities:
             yield text_result(event, f"「{target}」不在已配置的身份列表中。")
             return
 
-        rows = self.store.today_group_records(group_id, target)
+        all_identities = not target
+        if all_identities:
+            rows = self.store.today_group_all_records(group_id)
+        else:
+            rows = self.store.today_group_records(group_id, target)
+
         if not rows:
-            yield text_result(event, f"🏆 {target} 榜单\n\n今日暂无记录")
+            if all_identities:
+                yield text_result(event, "今日暂无记录")
+                yield text_result(event, self._all_identities_hint())
+            else:
+                yield text_result(event, f"🏆 {target} 榜单\n\n今日暂无记录")
             return
 
         text_body = self._leaderboard_text(event, rows, target)
+        hint = self._all_identities_hint() if all_identities else ""
 
         if force_text or not bool(self.config.get("graph_output", True)):
-            yield text_result(event, text_body)
+            yield text_result(event, f"{text_body}\n\n{hint}" if hint else text_body)
             return
 
         if render_relation_graph is None:
             logger.warning("关系图模块不可用，回退文字版")
-            yield text_result(event, text_body)
+            yield text_result(event, f"{text_body}\n\n{hint}" if hint else text_body)
             return
 
-        nodes, edges = self._relation_graph_payload(event, rows, target)
+        nodes, edges = self._relation_graph_payload(event, rows)
+        title = "今日身份关系图" if all_identities else f"今日{target}关系图"
         try:
             png = await asyncio.to_thread(
                 render_relation_graph,
-                title=f"今日{target}关系图",
+                title=title,
                 nodes=nodes,
                 edges=edges,
                 show_avatar=bool(self.config.get("graph_show_avatar", True)),
@@ -629,13 +667,16 @@ class RandomIdentityPlugin(Star):
 
         if not png:
             logger.warning("关系图未生成（渲染模块返回 None），回退文字版")
-            yield text_result(event, text_body)
+            yield text_result(event, f"{text_body}\n\n{hint}" if hint else text_body)
             return
 
         if await self._send_graph_image(event, png):
+            if hint:
+                # 图片必须单独成条（官机链里出现 Image 会丢 markdown），提示另发一条。
+                yield text_result(event, hint)
             return
 
-        yield text_result(event, text_body)
+        yield text_result(event, f"{text_body}\n\n{hint}" if hint else text_body)
 
     # ---------- 成员池诊断（官机取名排障用） ----------
 
@@ -727,8 +768,9 @@ class RandomIdentityPlugin(Star):
 📋 其他指令：
     • 我的身份 - 查看你今天所有身份的抽取状态
     • 来随机吧 - 一次性抽取所有尚未抽取的身份
+    • 今日身份榜单 - 查看今日全部身份的关系图（附提示）
     • 今日身份榜单 XX - 查看指定身份今日抽取关系
-    • 今日身份榜单 文字 XX - 强制用文字版查看指定身份今日抽取关系
+    • 今日身份榜单 文字 / 文字 XX - 强制用文字版查看
     • 成员池 - 管理员查看本群已记录的成员资料
     • 重置成员池 - 管理员清空本群成员资料缓存
     • 重置记录 - 管理员重置今日记录
