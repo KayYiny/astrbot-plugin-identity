@@ -89,10 +89,10 @@ SELF_LOOP_START = -35.0  # 自环起止角（度，数学坐标系，逆时针�
 SELF_LOOP_END = 215.0
 
 # 连通分量排布
-COMPONENT_GAP = NODE_RADIUS * 4  # 不同分量之间的最小间隙（> NODE_GAP）
+COMPONENT_GAP = NODE_RADIUS * 1.5  # 不同分量之间的额外间隙（外接圆已含 EDGE_MARGIN）
 COMPONENT_MARGIN = 24  # 跨分量最小圆心距超出「分量内部最大圆心距」的安全余量
 COMPONENT_MAX_DIAMETER = 460.0  # 多分量场景下单分量内部最大圆心距上限（超出则等比压缩）
-COMPONENT_MAX_PER_ROW = 3  # 分量网格排布时每行最多几个
+COMPONENT_MAX_PER_ROW = 4  # 分量网格排布时每行最多几个
 
 # 力导向参数
 REPULSION = 60000.0  # 斥力系数：位移 = REPULSION / d²
@@ -341,16 +341,13 @@ def _force_layout(node_ids: list, edges: list, iterations: int, half_widths: lis
     max_span = max(_component_span(members, local) for members, local in locals_)
 
     def center_gap(a: tuple, b: tuple) -> float:
-        """两个分量的质心距下限：
+        """两个分量的质心距下限：带留白的外接圆之间至少留 COMPONENT_GAP。
 
-        * 包围盒（带留白的外接圆）之间至少留 COMPONENT_GAP，包围盒必然不相交；
-        * 任意两个跨分量节点的圆心距 >= max_span + COMPONENT_MARGIN，
-          因此「跨分量最小圆心距 > 分量内部最大圆心距」恒成立。
+        这样两个分量的包围盒必然不相交，且视觉上紧凑。
+        不再要求「跨分量最小圆心距 > 全局最大分量内部圆心距」——那条约束会让
+        小分量之间也被撑得很远（图上出现大片空白），没有实际可读性收益。
         """
-        return max(
-            a[1] + b[1] + COMPONENT_GAP,
-            max_span + a[0] + b[0] + COMPONENT_MARGIN,
-        )
+        return a[1] + b[1] + COMPONENT_GAP
 
     per_row = max(1, COMPONENT_MAX_PER_ROW)
     rows = [circles[i : i + per_row] for i in range(0, len(circles), per_row)]
@@ -695,7 +692,7 @@ def render_relation_graph(
     font_path: str = "",
     show_avatar: bool = True,
     max_nodes: int = 40,
-    max_labels: int = 12,
+    max_labels: int = 60,
     iterations: int = 300,
 ) -> "bytes | None":
     """渲染「谁抽到了谁」的关系图，返回 PNG bytes；任何失败都返回 None。"""
@@ -890,7 +887,7 @@ def render_relation_graph(
         # ---- 连线几何（先算，不画）----
         dense = len(clean_edges) > DENSE_EDGE_THRESHOLD
         edge_width = DENSE_EDGE_WIDTH if dense else EDGE_WIDTH
-        show_edge_labels = (not dense) and len(clean_edges) <= max_labels
+        show_edge_labels = len(clean_edges) <= max_labels
         r_px = NODE_RADIUS * scale
         node_centers = [to_canvas(positions[nid]) for nid in node_ids]
         slots = {}
