@@ -29,7 +29,7 @@ from .src.profiles import (
 from .src.render import batch_result, draw_result, text_result
 from .src.store import SCHEMA_VERSION, get_data_dir, migrate_legacy_data
 
-PLUGIN_VERSION = "v2.0.2"
+PLUGIN_VERSION = "v2.1.0"
 
 # 官机默认只推送 @机器人 的消息；这条提示会在"池子空"时直接告诉用户怎么改。
 MESSAGE_SCOPE_HINT = (
@@ -238,6 +238,7 @@ class RandomIdentityPlugin(Star):
             return
 
         limit = self._daily_limit()
+        sender_name = self._resolve_name(event, user_id)
         if self.store.count_today(group_id, user_id, kind) >= limit:
             record = self.store.today_record(group_id, user_id, kind)
             name = (
@@ -246,7 +247,7 @@ class RandomIdentityPlugin(Star):
                 else ""
             )
             yield text_result(
-                event, f"你今天已经抽过{kind}了，明天再来吧！\n当前{kind}是：{name}"
+                event, f"你今天已经抽过{kind}了，明天再来吧！\n{sender_name}的{kind}：{name}"
             )
             return
 
@@ -272,6 +273,7 @@ class RandomIdentityPlugin(Star):
             with_at=with_at,
             kind=kind,
             platform=str(event.get_platform_name() or ""),
+            user_name=sender_name,
         )
         logger.info(
             f"用户 {user_id} 在群 {group_id} 抽取了 {kind}: {subject_name}({subject_id})"
@@ -290,6 +292,7 @@ class RandomIdentityPlugin(Star):
             avatar_url=avatar_url,
             with_at=with_at,
             suffix=suffix,
+            sender_name=sender_name,
         )
 
     # ---------- 动态指令：今日{身份} / 抽{身份} ----------
@@ -336,6 +339,7 @@ class RandomIdentityPlugin(Star):
             return
 
         limit = self._daily_limit()
+        sender_name = self._resolve_name(event, user_id)
         drawn = self.store.today_user_records(group_id, user_id)
         drawn_kinds = {
             kind
@@ -353,7 +357,7 @@ class RandomIdentityPlugin(Star):
         if not to_draw:
             lines = ["你今天已经抽满了所有身份，明天再来吧~", "", "当前拥有的身份："]
             for kind, name in previous:
-                lines.append(f"✅ {kind}：{name}")
+                lines.append(f"✅ {sender_name}的{kind}：{name}")
             yield text_result(event, "\n".join(lines))
             return
 
@@ -387,6 +391,7 @@ class RandomIdentityPlugin(Star):
                 with_at=False,
                 kind=kind,
                 platform=str(event.get_platform_name() or ""),
+                user_name=sender_name,
             )
             rows.append(
                 {
@@ -401,7 +406,7 @@ class RandomIdentityPlugin(Star):
             return
 
         yield batch_result(
-            self, event, user_id=user_id, rows=rows, previous=previous
+            self, event, user_id=user_id, rows=rows, previous=previous, sender_name=sender_name
         )
         event.stop_event()
 
@@ -425,6 +430,7 @@ class RandomIdentityPlugin(Star):
             return
 
         drawn = self.store.today_user_records(group_id, user_id)
+        sender_name = self._resolve_name(event, user_id)
         lines = ["你今天的身份状态："]
         for kind in identities:
             record = drawn.get(kind)
@@ -432,7 +438,7 @@ class RandomIdentityPlugin(Star):
                 name = self._resolve_name(
                     event, str(record["subject_id"]), str(record["subject_name"])
                 )
-                lines.append(f"✅ {kind}：{name}")
+                lines.append(f"✅ {sender_name}的{kind}：{name}")
             else:
                 lines.append(f"⬜ {kind}：未抽取")
         yield text_result(event, "\n".join(lines))
@@ -475,7 +481,11 @@ class RandomIdentityPlugin(Star):
         for row in rows:
             subject_id = str(row["subject_id"])
             subject_name = self._resolve_name(event, subject_id, str(row["subject_name"]))
-            drawer_name = self._resolve_name(event, str(row["user_id"]), names.get(str(row["user_id"]), ""))
+            drawer_name = str(row["user_name"] or "").strip()
+            if not drawer_name:
+                drawer_name = self._resolve_name(
+                    event, str(row["user_id"]), names.get(str(row["user_id"]), "")
+                )
             grouped[subject_name].append(drawer_name)
 
         ordered = sorted(grouped.items(), key=lambda item: -len(item[1]))

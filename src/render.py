@@ -88,6 +88,7 @@ def draw_result(
     avatar_url: str = "",
     with_at: bool = False,
     suffix: str = "",
+    sender_name: str = "",
 ):
     """拼装一次抽取结果。
 
@@ -97,7 +98,7 @@ def draw_result(
     official_md = markdown_enabled(plugin, event)
     show_avatar = bool(plugin.config.get("show_avatar", True)) and bool(avatar_url)
 
-    chain: list = [Comp.At(qq=user_id), Comp.Plain(f"\n\n你的今日{kind}是：")]
+    chain: list = [Comp.At(qq=user_id), Comp.Plain(f"\n\n{sender_name}的今日{kind}是：")]
 
     if official_md:
         if with_at and subject_id:
@@ -117,7 +118,7 @@ def draw_result(
 
     if is_qq_official(event):
         # 文本模式：官机不认 @ 标记，只显示名字；头像仍可作为富媒体发出
-        chain = [Comp.Plain(f"你的今日{kind}是：{subject_name}")]
+        chain = [Comp.Plain(f"{sender_name}的今日{kind}是：{subject_name}")]
         if show_avatar:
             chain.append(Comp.Image.fromURL(avatar_url))
         if suffix:
@@ -148,6 +149,7 @@ def batch_result(
     rows: list[dict],
     previous: list[tuple[str, str]],
     suffix: str = "",
+    sender_name: str = "",
 ):
     """「来随机吧」的批量结果。"""
     show_avatar = bool(plugin.config.get("show_avatar", True))
@@ -156,13 +158,13 @@ def batch_result(
     if is_qq_official(event) and markdown_enabled(plugin, event):
         chain: list = [Comp.At(qq=user_id), Comp.Plain(f"\n\n{header}\n")]
         for row in rows:
-            chain.append(Comp.Plain(f"\n{row['kind']}：{row['name']}"))
+            chain.append(Comp.Plain(f"\n{sender_name}的{row['kind']}：{row['name']}"))
             if show_avatar and row.get("avatar"):
                 chain.append(_MarkdownText(f"\n{_markdown_image(row['avatar'], 120)}"))
         if previous:
             chain.append(Comp.Plain("\n\n你已拥有的身份：\n"))
             for kind, name in previous:
-                chain.append(Comp.Plain(f"\n✅ {kind}：{name}"))
+                chain.append(Comp.Plain(f"\n✅ {sender_name}的{kind}：{name}"))
         if suffix:
             chain.append(Comp.Plain(f"\n\n{suffix}"))
         result = event.chain_result(_official_chain(chain))
@@ -174,12 +176,12 @@ def batch_result(
         # 文本模式：官机不认 @ 标记，拼纯文本
         lines = [header]
         for row in rows:
-            lines.append(f"{row['kind']}：{row['name']}")
+            lines.append(f"{sender_name}的{row['kind']}：{row['name']}")
         if previous:
             lines.append("")
             lines.append("你已拥有的身份：")
             for kind, name in previous:
-                lines.append(f"✅ {kind}：{name}")
+                lines.append(f"✅ {sender_name}的{kind}：{name}")
         if suffix:
             lines.append("")
             lines.append(suffix)
@@ -187,13 +189,13 @@ def batch_result(
 
     chain = [Comp.At(qq=user_id), Comp.Plain(f"\n\n{header}\n")]
     for row in rows:
-        chain.append(Comp.Plain(f"\n{row['kind']}：{row['name']}"))
+        chain.append(Comp.Plain(f"\n{sender_name}的{row['kind']}：{row['name']}"))
         if show_avatar and row.get("avatar"):
             chain.append(Comp.Image.fromURL(row["avatar"]))
     if previous:
         chain.append(Comp.Plain("\n\n你已拥有的身份：\n"))
         for kind, name in previous:
-            chain.append(Comp.Plain(f"\n✅ {kind}：{name}"))
+            chain.append(Comp.Plain(f"\n✅ {sender_name}的{kind}：{name}"))
     if suffix:
         chain.append(Comp.Plain(f"\n\n{suffix}"))
     return event.chain_result(chain)

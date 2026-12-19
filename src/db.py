@@ -48,6 +48,7 @@ class RecordStore:
             """
         )
         self._add_column_if_missing("draw_records", "platform", "TEXT NOT NULL DEFAULT ''")
+        self._add_column_if_missing("draw_records", "user_name", "TEXT NOT NULL DEFAULT ''")
         self.conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_records_lookup "
             "ON draw_records(group_id, user_id, kind, created_at)"
@@ -159,11 +160,12 @@ class RecordStore:
         with_at: bool,
         kind: str,
         platform: str = "",
+        user_name: str = "",
     ) -> None:
         self.cursor.execute(
             "INSERT INTO draw_records "
-            "(group_id, user_id, subject_id, subject_name, with_at, kind, platform) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?)",
+            "(group_id, user_id, subject_id, subject_name, with_at, kind, platform, user_name) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
             (
                 group_id,
                 user_id,
@@ -172,6 +174,7 @@ class RecordStore:
                 1 if with_at else 0,
                 kind,
                 platform,
+                user_name,
             ),
         )
         self.conn.commit()
