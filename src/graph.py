@@ -89,7 +89,7 @@ SELF_LOOP_START = -35.0  # 自环起止角（度，数学坐标系，逆时针�
 SELF_LOOP_END = 215.0
 
 # 连通分量排布
-COMPONENT_GAP = NODE_RADIUS * 1.5  # 不同分量之间的额外间隙（外接圆已含 EDGE_MARGIN）
+COMPONENT_GAP = 20  # 不同分量包围盒之间的间隙（越小越紧凑）
 COMPONENT_MARGIN = 24  # 跨分量最小圆心距超出「分量内部最大圆心距」的安全余量
 COMPONENT_MAX_DIAMETER = 460.0  # 多分量场景下单分量内部最大圆心距上限（超出则等比压缩）
 COMPONENT_MAX_PER_ROW = 4  # 分量网格排布时每行最多几个
@@ -338,36 +338,54 @@ def _force_layout(node_ids: list, edges: list, iterations: int, half_widths: lis
             )
         circles.append((members, local, (cx, cy), reach, padded))
 
-    max_span = max(_component_span(members, local) for members, local in locals_)
+    # 每个分量的紧凑包围盒（只含节点圆与名字，不含连线余量），用于紧贴排布
+    boxes = []
+    for members, local, (cx, cy), reach, padded in circles:
+        min_x = min(
+            local[nid][0] - max(NODE_RADIUS, half_of.get(nid, 0.0)) for nid in members
+        )
+        max_x = max(
+            local[nid][0] + max(NODE_RADIUS, half_of.get(nid, 0.0)) for nid in members
+        )
+        min_y = min(local[nid][1] - NODE_RADIUS for nid in members)
+        max_y = max(local[nid][1] + name_block for nid in members)
+        boxes.append((members, local, min_x, min_y, max_x, max_y))
 
-    def center_gap(a: tuple, b: tuple) -> float:
-        """两个分量的质心距下限：带留白的外接圆之间至少留 COMPONENT_GAP。
+    # 按分量规模从大到小排，再按宽度预算做货架式排布：
+    # 宽分量自然独占一行，小分量在后面的行里填满，避免「一行里既有大分量又有
+    # 小组」被大分量撑高、留出大片空白。
+    boxes.sort(key=lambda item: (-(item[4] - item[2]), -(item[5] - item[3]), item[0][0]))
 
-        这样两个分量的包围盒必然不相交，且视觉上紧凑。
-        不再要求「跨分量最小圆心距 > 全局最大分量内部圆心距」——那条约束会让
-        小分量之间也被撑得很远（图上出现大片空白），没有实际可读性收益。
-        """
-        return a[1] + b[1] + COMPONENT_GAP
+    widths = [item[4] - item[2] for item in boxes]
+    total_width = sum(widths) + COMPONENT_GAP * max(0, len(boxes) - 1)
+    row_count = max(1, int(math.ceil(math.sqrt(len(boxes)))))
+    budget = max(max(widths), total_width / row_count)
 
-    per_row = max(1, COMPONENT_MAX_PER_ROW)
-    rows = [circles[i : i + per_row] for i in range(0, len(circles), per_row)]
+    rows: list[list] = [[]]
+    row_width = 0.0
+    for item in boxes:
+        width = item[4] - item[2]
+        needed = width if not rows[-1] else row_width + COMPONENT_GAP + width
+        if rows[-1] and needed > budget:
+            rows.append([])
+            row_width = 0.0
+            needed = width
+        rows[-1].append(item)
+        row_width = needed
+
     placed = {}
     y = 0.0
-    previous_row = None
     for row in rows:
-        row_reach = max(item[3] for item in row)
-        row_padded = max(item[4] for item in row)
-        if previous_row is not None:
-            y += center_gap(previous_row, (row_reach, row_padded))
+        row_height = max(item[5] - item[3] for item in row)
         x = 0.0
-        previous_item = None
-        for members, local, (cx, cy), reach, padded in row:
-            if previous_item is not None:
-                x += center_gap(previous_item, (reach, padded))
+        for members, local, min_x, min_y, max_x, max_y in row:
+            # 把该分量的包围盒左上角对齐到 (x, y)，分量之间只留 COMPONENT_GAP
+            offset_x = x - min_x
+            offset_y = y - min_y
             for nid in members:
-                placed[nid] = (local[nid][0] - cx + x, local[nid][1] - cy + y)
-            previous_item = (reach, padded)
-        previous_row = (row_reach, row_padded)
+                placed[nid] = (local[nid][0] + offset_x, local[nid][1] + offset_y)
+            x += (max_x - min_x) + COMPONENT_GAP
+        y += row_height + COMPONENT_GAP
     return placed
 
 def _simulate(node_ids: list, edges: list, iterations: int, half_widths: list = None) -> dict:
