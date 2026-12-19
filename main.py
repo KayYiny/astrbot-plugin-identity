@@ -1,4 +1,4 @@
-"""随机抽身份插件 v2.1.0
+"""随机抽身份插件 v2.2.0
 
 最大的变化是**支持 QQ 官方机器人**（``qq_official`` / ``qq_official_webhook``）：
 官方协议没有「获取群成员列表」接口，本插件改为在群里被动累积成员资料
@@ -8,11 +8,14 @@
 其余改造见 CHANGELOG。
 """
 
+import asyncio
 import os
 import re
 import time
+import uuid
 from collections import defaultdict
 
+import astrbot.api.message_components as Comp
 from astrbot.api import AstrBotConfig, logger
 from astrbot.api.event import AstrMessageEvent, filter
 from astrbot.api.star import Context, Star
@@ -29,7 +32,25 @@ from .src.profiles import (
 from .src.render import batch_result, draw_result, text_result
 from .src.store import SCHEMA_VERSION, get_data_dir, migrate_legacy_data
 
-PLUGIN_VERSION = "v2.1.0"
+try:  # 渲染模块不可用时插件照常加载，榜单回退文字版
+    from .src.graph import render_relation_graph
+except Exception as _graph_import_error:  # pragma: no cover - 仅在模块损坏时触发
+    render_relation_graph = None
+    logger.warning(f"关系图模块加载失败，榜单将使用文字版: {_graph_import_error}")
+
+PLUGIN_VERSION = "v2.2.0"
+
+# 关系图里同一种身份固定同一种颜色；身份多于颜色数时按顺序循环。
+GRAPH_COLORS = (
+    "#E67E22",
+    "#2980B9",
+    "#27AE60",
+    "#8E44AD",
+    "#C0392B",
+    "#16A085",
+    "#D4AC0D",
+    "#7F8C8D",
+)
 
 # 官机默认只推送 @机器人 的消息；这条提示会在"池子空"时直接告诉用户怎么改。
 MESSAGE_SCOPE_HINT = (
@@ -445,6 +466,104 @@ class RandomIdentityPlugin(Star):
 
     # ---------- 今日身份榜单 ----------
 
+    def _graph_color(self, target: str) -> str:
+        """同一种身份固定同一种颜色；身份数超过调色板时按顺序循环。"""
+        identities = self._identities()
+        index = identities.index(target) if target in identities else 0
+        return GRAPH_COLORS[index % len(GRAPH_COLORS)]
+
+    def _leaderboard_text(self, event: AstrMessageEvent, rows: list, target: str) -> str:
+        """文字版榜单（与 v2.1.0 逐字符一致），也是出图失败时的回退。"""
+        names = self.store.names_in_group(str(event.get_group_id() or ""))
+        grouped: dict[str, list[str]] = defaultdict(list)
+        for row in rows:
+            subject_id = str(row["subject_id"])
+            subject_name = self._resolve_name(event, subject_id, str(row["subject_name"]))
+            drawer_name = str(row["user_name"] or "").strip()
+            if not drawer_name:
+                drawer_name = self._resolve_name(
+                    event, str(row["user_id"]), names.get(str(row["user_id"]), "")
+                )
+            grouped[subject_name].append(drawer_name)
+
+        ordered = sorted(grouped.items(), key=lambda item: -len(item[1]))
+        lines = [f"🏆 {target} 榜单", ""]
+        for subject_name, drawers in ordered:
+            lines.append(f"{'、'.join(drawers)} 的{target}是 {subject_name}")
+        return "\n".join(lines)
+
+    def _relation_graph_payload(self, event: AstrMessageEvent, rows: list, target: str):
+        """把抽取记录转成关系图的 nodes / edges（多对多，不去重不合并）。"""
+        names = self.store.names_in_group(str(event.get_group_id() or ""))
+        nodes: list[dict] = []
+        seen: set[str] = set()
+        edges: list[dict] = []
+        color = self._graph_color(target)
+
+        def add_node(user_id: str, fallback: str) -> None:
+            user_id = str(user_id or "").strip()
+            if not user_id or user_id in seen:
+                return
+            seen.add(user_id)
+            nodes.append(
+                {
+                    "id": user_id,
+                    "name": self._resolve_name(event, user_id, fallback),
+                    "avatar": self.profiles.avatar_url(self, event, user_id),
+                }
+            )
+
+        for row in rows:
+            source = str(row["user_id"])
+            subject = str(row["subject_id"])
+            drawer_fallback = str(row["user_name"] or "").strip() or names.get(source, "")
+            add_node(source, drawer_fallback)
+            add_node(subject, str(row["subject_name"]))
+            edges.append(
+                {
+                    "source": source,
+                    "target": subject,
+                    "label": target,
+                    "color": color,
+                }
+            )
+        return nodes, edges
+
+    async def _send_graph_image(self, event: AstrMessageEvent, png: bytes) -> bool:
+        """把 PNG 写成临时文件并单独发出；成功返回 True，失败返回 False。
+
+        官机下一旦链里出现 Image 组件就会切到富媒体并丢掉 markdown，所以整条
+        只发这一张图（榜单不 @ 任何人，单独发图是安全的）；临时文件名用随机串
+        避免并发覆盖，发完（或失败）在 finally 里清理。
+        """
+        tmp_dir = os.path.join(self.data_dir, "tmp")
+        path = os.path.join(tmp_dir, f"relation_{uuid.uuid4().hex}.png")
+        try:
+            os.makedirs(tmp_dir, exist_ok=True)
+            with open(path, "wb") as handle:
+                handle.write(png)
+
+            image = Comp.Image.fromFileSystem(path)
+            result = event.chain_result([image])
+            result.use_t2i_ = False
+            if is_qq_official(event):
+                result.use_markdown_ = False
+
+            sender = getattr(event, "send", None)
+            if not callable(sender):
+                logger.warning("关系图发送失败：当前事件对象不支持 send()，回退文字版")
+                return False
+            await sender(result)
+            return True
+        except Exception as exc:
+            logger.warning(f"关系图发送失败，回退文字版: {exc}")
+            return False
+        finally:
+            try:
+                os.remove(path)
+            except OSError:
+                pass
+
     @filter.regex(r"^今日身份榜单")
     async def show_leaderboard(self, event: AstrMessageEvent):
         if event.is_private_chat():
@@ -463,6 +582,14 @@ class RandomIdentityPlugin(Star):
             )
             return
 
+        # 「今日身份榜单 文字 XX」强制走文字版（出图不可用时的保底入口）
+        force_text = False
+        if target.startswith("文字") and not (identities and target in identities):
+            rest = target[len("文字") :].strip()
+            if rest:
+                force_text = True
+                target = rest
+
         group_id = str(event.get_group_id() or "")
         if not group_id:
             yield text_result(event, "无法获取群组信息")
@@ -476,23 +603,39 @@ class RandomIdentityPlugin(Star):
             yield text_result(event, f"🏆 {target} 榜单\n\n今日暂无记录")
             return
 
-        names = self.store.names_in_group(group_id)
-        grouped: dict[str, list[str]] = defaultdict(list)
-        for row in rows:
-            subject_id = str(row["subject_id"])
-            subject_name = self._resolve_name(event, subject_id, str(row["subject_name"]))
-            drawer_name = str(row["user_name"] or "").strip()
-            if not drawer_name:
-                drawer_name = self._resolve_name(
-                    event, str(row["user_id"]), names.get(str(row["user_id"]), "")
-                )
-            grouped[subject_name].append(drawer_name)
+        text_body = self._leaderboard_text(event, rows, target)
 
-        ordered = sorted(grouped.items(), key=lambda item: -len(item[1]))
-        lines = [f"🏆 {target} 榜单", ""]
-        for subject_name, drawers in ordered:
-            lines.append(f"{'、'.join(drawers)} 的{target}是 {subject_name}")
-        yield text_result(event, "\n".join(lines))
+        if force_text or not bool(self.config.get("graph_output", True)):
+            yield text_result(event, text_body)
+            return
+
+        if render_relation_graph is None:
+            logger.warning("关系图模块不可用，回退文字版")
+            yield text_result(event, text_body)
+            return
+
+        nodes, edges = self._relation_graph_payload(event, rows, target)
+        try:
+            png = await asyncio.to_thread(
+                render_relation_graph,
+                title=f"今日{target}关系图",
+                nodes=nodes,
+                edges=edges,
+                show_avatar=bool(self.config.get("graph_show_avatar", True)),
+            )
+        except Exception as exc:
+            logger.warning(f"关系图渲染异常，回退文字版: {exc}")
+            png = None
+
+        if not png:
+            logger.warning("关系图未生成（渲染模块返回 None），回退文字版")
+            yield text_result(event, text_body)
+            return
+
+        if await self._send_graph_image(event, png):
+            return
+
+        yield text_result(event, text_body)
 
     # ---------- 成员池诊断（官机取名排障用） ----------
 
@@ -585,6 +728,7 @@ class RandomIdentityPlugin(Star):
     • 我的身份 - 查看你今天所有身份的抽取状态
     • 来随机吧 - 一次性抽取所有尚未抽取的身份
     • 今日身份榜单 XX - 查看指定身份今日抽取关系
+    • 今日身份榜单 文字 XX - 强制用文字版查看指定身份今日抽取关系
     • 成员池 - 管理员查看本群已记录的成员资料
     • 重置成员池 - 管理员清空本群成员资料缓存
     • 重置记录 - 管理员重置今日记录

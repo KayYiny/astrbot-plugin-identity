@@ -63,6 +63,18 @@
         "description": "是否在抽取结果中附带被抽中群友的头像。",
         "default": true
     },
+    "graph_output": {
+        "type": "bool",
+        "title": "榜单输出关系图",
+        "description": "开启后「今日身份榜单 XX」默认发送关系图图片（力导向布局，多对多）；关闭则保持纯文字榜单。也可以用「今日身份榜单 文字 XX」强制看文字版。",
+        "default": true
+    },
+    "graph_show_avatar": {
+        "type": "bool",
+        "title": "关系图显示头像",
+        "description": "关系图节点是否下载并显示群友头像。关闭后节点显示为带名字首字的浅色圆圈（头像下载失败时也会自动回退成这样）。",
+        "default": true
+    },
     "profile_retention_days": {
         "type": "int",
         "title": "成员资料保留天数",
