@@ -1,4 +1,4 @@
-# 随机抽身份插件 v2.5.0
+# 随机抽身份插件 v2.6.0
 
 配置驱动式随机抽取插件：在 AstrBot 面板的插件配置中填写身份角色名称，即可使用对应指令随机抽取群友。
 
@@ -125,11 +125,11 @@ QQ 官方群机器人的默认档位是**只接收 @机器人 的消息**（`GRO
 
 ## 💾 数据存储
 
-数据目录：`AstrBot/data/plugin_data/随机抽身份/`
+数据目录：`AstrBot/data/plugin_data/astrbot_plugin_identity/`
 
 | 文件 | 内容 |
 | :--- | :--- |
-| `identity_records.db` | 抽取记录（SQLite，与 v1.x 兼容；记录按平台和群隔离，升级不丢数据） |
+| `identity_records.db` | 抽取记录（SQLite；首次启动自动从旧的 `随机抽身份/` 目录迁移） |
 | `identity_profiles.json` | 成员资料缓存（群名片/昵称/头像/最近活跃时间） |
 
 ## 🧪 开发与测试

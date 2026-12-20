@@ -8,7 +8,9 @@ import tempfile
 from astrbot.api import logger
 
 # 沿用旧版目录名，保证升级后抽取记录不丢。
-PLUGIN_DATA_DIR_NAME = "随机抽身份"
+PLUGIN_DATA_DIR_NAME = "astrbot_plugin_identity"
+LEGACY_PLUGIN_DATA_DIR_NAME = "随机抽身份"
+PROFILE_FILE_NAME = "identity_profiles.json"
 SCHEMA_VERSION = 3
 
 
@@ -79,27 +81,42 @@ def save_json(path: str, data) -> bool:
 # ---------- 旧数据迁移 ----------
 
 
+def _copy_missing(source: str, target: str) -> bool:
+    """只复制目标尚不存在的文件，绝不覆盖规范化目录中的新数据。"""
+    if os.path.abspath(source) == os.path.abspath(target):
+        return False
+    if not os.path.isfile(source) or os.path.exists(target):
+        return False
+    try:
+        os.makedirs(os.path.dirname(target), exist_ok=True)
+        shutil.copy2(source, target)
+        logger.info(f"已迁移旧数据: {source} -> {target}")
+        return True
+    except Exception as exc:
+        logger.warning(f"迁移旧数据失败: {source} error={exc}")
+        return False
+
+
 def migrate_legacy_data(data_dir: str) -> None:
-    """把历史上出现过的数据库/资料文件搬到当前目录（不覆盖新数据）。"""
+    """把旧的中文数据目录完整迁移到规范化目录（不覆盖新数据）。"""
+    legacy_dir = os.path.join(_plugin_data_root(), LEGACY_PLUGIN_DATA_DIR_NAME)
+    for filename in (
+        "identity_records.db",
+        "identity_records.db-wal",
+        "identity_records.db-shm",
+        PROFILE_FILE_NAME,
+    ):
+        _copy_missing(os.path.join(legacy_dir, filename), os.path.join(data_dir, filename))
+
     plugin_dir = get_plugin_dir()
     legacy_sources = [
         os.path.join("data", "plugins", "random_identity", "identity_records.db"),
-        os.path.join("data", "plugin_data", "随机抽身份", "identity_records.db"),
+        os.path.join(legacy_dir, "identity_records.db"),
+        os.path.join(legacy_dir, LEGACY_PLUGIN_DATA_DIR_NAME, "identity_records.db"),
         os.path.join(plugin_dir, "data", "identity_records.db"),
     ]
 
     for source in legacy_sources:
         if not os.path.isabs(source):
             source = os.path.join(os.getcwd(), source)
-        if not os.path.isfile(source):
-            continue
-        target = os.path.join(data_dir, os.path.basename(source))
-        if os.path.abspath(source) == os.path.abspath(target):
-            continue
-        if os.path.exists(target):
-            continue
-        try:
-            shutil.copy2(source, target)
-            logger.info(f"已迁移旧数据: {source} -> {target}")
-        except Exception as exc:
-            logger.warning(f"迁移旧数据失败: {source} error={exc}")
+        _copy_missing(source, os.path.join(data_dir, os.path.basename(source)))

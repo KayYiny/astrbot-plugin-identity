@@ -1,5 +1,16 @@
 # 更新日志
 
+## v2.6.0 (2026-12-20)
+
+### 插件 ID 与目录规范化
+
+- `metadata.name` 正式规范为 `astrbot_plugin_identity`
+- `display_name` 继续使用「随机抽身份」，聊天指令与用户展示不变
+- 数据目录规范为 `data/plugin_data/astrbot_plugin_identity/`
+- 首次启动自动从 `data/plugin_data/随机抽身份/` 复制数据库、WAL/SHM 与成员资料缓存
+- 迁移只补缺失文件，不覆盖规范化目录中的新数据
+- 旧目录保留作为迁移回退与备份，不再作为运行目录
+
 ## v2.5.0 (2026-12-20)
 
 ### 安全与数据隔离
