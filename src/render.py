@@ -119,6 +119,7 @@ def draw_result(
     with_at_requester: bool = True,
     suffix: str = "",
     sender_name: str = "",
+    current_rows: list[dict] | None = None,
 ):
     """拼装一次抽取结果。
 
@@ -126,6 +127,12 @@ def draw_result(
     """
     official_md = markdown_enabled(plugin, event)
     show_avatar = bool(get_config_value(plugin.config, "show_avatar", True, "display")) and bool(avatar_url)
+    if current_rows:
+        current_lines = "\n".join(
+            f"✅ {sender_name}的{row.get('kind', '')}：{row.get('name', '')}"
+            for row in current_rows
+        )
+        suffix = f"{suffix}\n\n当前拥有的身份：\n{current_lines}" if suffix else f"当前拥有的身份：\n{current_lines}"
 
     prefix = _requester_prefix(user_id, with_at_requester)
     headline = f"{sender_name}的今日{kind}是："
@@ -193,7 +200,7 @@ def batch_result(
             if show_avatar and row.get("avatar"):
                 chain.append(_MarkdownText(f"\n{_markdown_image(row['avatar'], 120)}"))
         if previous:
-            chain.append(Comp.Plain("\n\n你已拥有的身份：\n"))
+            chain.append(Comp.Plain("\n\n当前拥有的身份：\n"))
             for kind, name in previous:
                 chain.append(Comp.Plain(f"\n✅ {sender_name}的{kind}：{name}"))
         if suffix:
@@ -209,7 +216,7 @@ def batch_result(
             lines.append(f"{sender_name}的{row['kind']}：{row['name']}")
         if previous:
             lines.append("")
-            lines.append("你已拥有的身份：")
+            lines.append("当前拥有的身份：")
             for kind, name in previous:
                 lines.append(f"✅ {sender_name}的{kind}：{name}")
         if suffix:
@@ -223,7 +230,7 @@ def batch_result(
         if show_avatar and row.get("avatar"):
             chain.append(Comp.Image.fromURL(row["avatar"]))
     if previous:
-        chain.append(Comp.Plain("\n\n你已拥有的身份：\n"))
+        chain.append(Comp.Plain("\n\n当前拥有的身份：\n"))
         for kind, name in previous:
             chain.append(Comp.Plain(f"\n✅ {sender_name}的{kind}：{name}"))
     if suffix:

@@ -25,17 +25,6 @@
                     "title": "用户 ID"
                 }
             },
-            "daily_limit": {
-                "type": "int",
-                "title": "每个身份每日可抽次数",
-                "description": "每个用户每天对每个身份最多抽取几次。默认 1。",
-                "default": 1,
-                "slider": {
-                    "min": 1,
-                    "max": 100,
-                    "step": 1
-                }
-            },
             "subject_unique_per_day": {
                 "type": "bool",
                 "title": "同一天不重复抽到同一人",
@@ -59,6 +48,37 @@
                 "title": "免唤醒触发",
                 "description": "开启后群里直接发「今日{身份}」就会响应，不需要先 @ Bot。关闭后必须 @ Bot 或使用指令前缀。",
                 "default": true
+            },
+            "identity_slot_rules": {
+                "type": "template_list",
+                "title": "身份容量",
+                "description": "每种身份同时保留几个有效身份；未填写的身份默认 1 个。新抽取会替换最早的有效身份。",
+                "default": [],
+                "templates": {
+                    "identity_slot": {
+                        "name": "身份容量规则",
+                        "display_item": "identity",
+                        "items": {
+                            "identity": {
+                                "type": "string",
+                                "title": "身份名称",
+                                "description": "必须与身份角色列表中的名称一致。",
+                                "default": ""
+                            },
+                            "capacity": {
+                                "type": "int",
+                                "title": "同时保留数量",
+                                "description": "该身份同时保留几个有效身份。",
+                                "default": 1,
+                                "slider": {
+                                    "min": 1,
+                                    "max": 20,
+                                    "step": 1
+                                }
+                            }
+                        }
+                    }
+                }
             }
         }
     },
@@ -137,6 +157,17 @@
                     "max": 1000,
                     "step": 10
                 }
+            },
+            "total_leaderboard_limit": {
+                "type": "int",
+                "title": "群身份榜单显示上限",
+                "description": "群身份榜单最多显示多少条当前有效关系；设为 0 表示不限制。",
+                "default": 100,
+                "slider": {
+                    "min": 0,
+                    "max": 1000,
+                    "step": 10
+                }
             }
         }
     },
@@ -196,6 +227,13 @@
             }
         }
     },
+    "_config_version": {
+        "type": "int",
+        "title": "配置结构版本",
+        "description": "内部迁移标记，请勿修改。",
+        "default": 1,
+        "invisible": true
+    },
     "identities": {
         "type": "list",
         "title": "身份角色列表",
@@ -215,18 +253,6 @@
         "items": {
             "type": "string",
             "title": "用户 ID"
-        },
-        "invisible": true
-    },
-    "daily_limit": {
-        "type": "int",
-        "title": "每个身份每日可抽次数",
-        "description": "每个用户每天对每个身份最多抽取几次。默认 1。",
-        "default": 1,
-        "slider": {
-            "min": 1,
-            "max": 100,
-            "step": 1
         },
         "invisible": true
     },
@@ -256,6 +282,38 @@
         "title": "免唤醒触发",
         "description": "开启后群里直接发「今日{身份}」就会响应，不需要先 @ Bot。关闭后必须 @ Bot 或使用指令前缀。",
         "default": true,
+        "invisible": true
+    },
+    "identity_slot_rules": {
+        "type": "template_list",
+        "title": "身份容量",
+        "description": "每种身份同时保留几个有效身份；未填写的身份默认 1 个。新抽取会替换最早的有效身份。",
+        "default": [],
+        "templates": {
+            "identity_slot": {
+                "name": "身份容量规则",
+                "display_item": "identity",
+                "items": {
+                    "identity": {
+                        "type": "string",
+                        "title": "身份名称",
+                        "description": "必须与身份角色列表中的名称一致。",
+                        "default": ""
+                    },
+                    "capacity": {
+                        "type": "int",
+                        "title": "同时保留数量",
+                        "description": "该身份同时保留几个有效身份。",
+                        "default": 1,
+                        "slider": {
+                            "min": 1,
+                            "max": 20,
+                            "step": 1
+                        }
+                    }
+                }
+            }
+        },
         "invisible": true
     },
     "active_days": {
@@ -327,6 +385,18 @@
         },
         "invisible": true
     },
+    "total_leaderboard_limit": {
+        "type": "int",
+        "title": "群身份榜单显示上限",
+        "description": "群身份榜单最多显示多少条当前有效关系；设为 0 表示不限制。",
+        "default": 100,
+        "slider": {
+            "min": 0,
+            "max": 1000,
+            "step": 10
+        },
+        "invisible": true
+    },
     "qq_official_collect_mentions": {
         "type": "bool",
         "title": "记录被 @ 的成员",
@@ -370,13 +440,6 @@
             "max": 5000,
             "step": 10
         },
-        "invisible": true
-    },
-    "_config_version": {
-        "type": "int",
-        "title": "配置结构版本",
-        "description": "内部迁移标记，请勿修改。",
-        "default": 1,
         "invisible": true
     }
 }

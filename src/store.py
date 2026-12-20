@@ -11,7 +11,7 @@ from astrbot.api import logger
 PLUGIN_DATA_DIR_NAME = "astrbot_plugin_identity"
 LEGACY_PLUGIN_DATA_DIR_NAME = "随机抽身份"
 PROFILE_FILE_NAME = "identity_profiles.json"
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 
 
 def _plugin_data_root() -> str:

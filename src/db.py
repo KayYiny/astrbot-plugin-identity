@@ -3,6 +3,9 @@
 表结构与旧版（v1.x）兼容：沿用 ``draw_records`` 表与外键含义，升级时补齐
 ``platform``、``user_name``、``draw_date`` 列。所有查询都按 ``platform`` 和
 ``group_id`` 隔离，避免不同平台/适配器实例的同名 ID 串数据。
+
+同时维护 ``active_identity_relations``：这是“当前拥有的身份/群身份榜单”的
+有效关系表。历史抽取记录不删除；新抽取按容量替换当前关系。
 """
 
 import sqlite3
@@ -51,6 +54,26 @@ class RecordStore:
         )
         self.conn.execute(
             """
+            CREATE TABLE IF NOT EXISTS active_identity_relations (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                platform TEXT NOT NULL,
+                group_id TEXT NOT NULL,
+                user_id TEXT NOT NULL,
+                kind TEXT NOT NULL,
+                subject_id TEXT NOT NULL,
+                subject_name TEXT NOT NULL,
+                user_name TEXT NOT NULL DEFAULT '',
+                slot INTEGER NOT NULL DEFAULT 1,
+                source_record_id INTEGER,
+                drawn_at TEXT NOT NULL,
+                draw_date TEXT NOT NULL,
+                active INTEGER NOT NULL DEFAULT 1,
+                replaced_at TEXT
+            )
+            """
+        )
+        self.conn.execute(
+            """
             CREATE TABLE IF NOT EXISTS meta (
                 key TEXT PRIMARY KEY,
                 value TEXT NOT NULL
@@ -83,6 +106,14 @@ class RecordStore:
         self.conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_records_scope_group_date "
             "ON draw_records(platform, group_id, draw_date)"
+        )
+        self.conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_active_user_kind "
+            "ON active_identity_relations(platform, group_id, user_id, kind, active, id)"
+        )
+        self.conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_active_group "
+            "ON active_identity_relations(platform, group_id, active, kind, id)"
         )
         self.conn.commit()
 
@@ -178,6 +209,36 @@ class RecordStore:
     ) -> set[str]:
         return self.subjects_used_today(group_id, platform, kind)
 
+    def active_relations(
+        self,
+        group_id: str,
+        platform: str,
+        user_id: str = "",
+        kind: str = "",
+    ) -> list[sqlite3.Row]:
+        """查询当前有效身份关系；用于“我的身份”和“群身份榜单”。"""
+        sql = (
+            "SELECT * FROM active_identity_relations "
+            "WHERE platform=? AND group_id=? AND active=1"
+        )
+        params: list[Any] = [platform, group_id]
+        if user_id:
+            sql += " AND user_id=?"
+            params.append(user_id)
+        if kind:
+            sql += " AND kind=?"
+            params.append(kind)
+        sql += " ORDER BY kind, id"
+        return self.cursor.execute(sql, params).fetchall()
+
+    def active_subject_ids(self, group_id: str, platform: str) -> set[str]:
+        rows = self.cursor.execute(
+            "SELECT DISTINCT subject_id FROM active_identity_relations "
+            "WHERE platform=? AND group_id=? AND active=1",
+            (platform, group_id),
+        ).fetchall()
+        return {str(row["subject_id"]) for row in rows}
+
     def latest_known_name(
         self, group_id: str, platform: str, user_id: str
     ) -> str:
@@ -218,7 +279,7 @@ class RecordStore:
         kind: str,
         platform: str = "",
         user_name: str = "",
-    ) -> None:
+    ) -> int:
         self.cursor.execute(
             "INSERT INTO draw_records "
             "(group_id, user_id, subject_id, subject_name, with_at, kind, "
@@ -236,7 +297,174 @@ class RecordStore:
                 _today(),
             ),
         )
+        record_id = int(self.cursor.lastrowid)
         self.conn.commit()
+        return record_id
+
+    def _activate_relation(
+        self,
+        *,
+        group_id: str,
+        platform: str,
+        user_id: str,
+        subject_id: str,
+        subject_name: str,
+        kind: str,
+        user_name: str,
+        capacity: int,
+        source_record_id: int | None,
+        drawn_at: str,
+        draw_date: str,
+    ) -> None:
+        capacity = max(1, int(capacity or 1))
+        existing = self.cursor.execute(
+            "SELECT id FROM active_identity_relations "
+            "WHERE platform=? AND group_id=? AND user_id=? AND kind=? "
+            "AND subject_id=? AND active=1 LIMIT 1",
+            (platform, group_id, user_id, kind, subject_id),
+        ).fetchone()
+        if existing:
+            self.cursor.execute(
+                "UPDATE active_identity_relations "
+                "SET subject_name=?, user_name=?, source_record_id=?, drawn_at=?, draw_date=? "
+                "WHERE id=?",
+                (subject_name, user_name, source_record_id, drawn_at, draw_date, existing["id"]),
+            )
+            return
+
+        rows = self.cursor.execute(
+            "SELECT id FROM active_identity_relations "
+            "WHERE platform=? AND group_id=? AND user_id=? AND kind=? AND active=1 "
+            "ORDER BY id ASC",
+            (platform, group_id, user_id, kind),
+        ).fetchall()
+        overflow = max(0, len(rows) - capacity + 1)
+        if overflow:
+            for row in rows[:overflow]:
+                self.cursor.execute(
+                    "UPDATE active_identity_relations "
+                    "SET active=0, replaced_at=? WHERE id=?",
+                    (drawn_at, row["id"]),
+                )
+
+        active_count = self.cursor.execute(
+            "SELECT COUNT(*) FROM active_identity_relations "
+            "WHERE platform=? AND group_id=? AND user_id=? AND kind=? AND active=1",
+            (platform, group_id, user_id, kind),
+        ).fetchone()[0]
+        self.cursor.execute(
+            "INSERT INTO active_identity_relations "
+            "(platform, group_id, user_id, kind, subject_id, subject_name, user_name, "
+            "slot, source_record_id, drawn_at, draw_date, active) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)",
+            (
+                platform,
+                group_id,
+                user_id,
+                kind,
+                subject_id,
+                subject_name,
+                user_name,
+                int(active_count) + 1,
+                source_record_id,
+                drawn_at,
+                draw_date,
+            ),
+        )
+
+    def add_and_activate(
+        self,
+        *,
+        group_id: str,
+        user_id: str,
+        subject_id: str,
+        subject_name: str,
+        with_at: bool,
+        kind: str,
+        platform: str = "",
+        user_name: str = "",
+        capacity: int = 1,
+    ) -> int:
+        """写入每日抽取记录，并同步更新当前有效身份关系。"""
+        with self.conn:
+            self.cursor.execute(
+                "INSERT INTO draw_records "
+                "(group_id, user_id, subject_id, subject_name, with_at, kind, "
+                "platform, user_name, draw_date) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    group_id,
+                    user_id,
+                    subject_id,
+                    subject_name,
+                    1 if with_at else 0,
+                    kind,
+                    platform,
+                    user_name,
+                    _today(),
+                ),
+            )
+            record_id = int(self.cursor.lastrowid)
+            self._activate_relation(
+                group_id=group_id,
+                platform=platform,
+                user_id=user_id,
+                subject_id=subject_id,
+                subject_name=subject_name,
+                kind=kind,
+                user_name=user_name,
+                capacity=capacity,
+                source_record_id=record_id,
+                drawn_at=datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+                draw_date=_today(),
+            )
+            return record_id
+
+    def seed_active_relations(self, capacities: dict[str, int] | None = None) -> int:
+        """首次升级时，从历史抽取记录重建当前有效身份关系。"""
+        if self.get_meta("active_relations_seeded_v3") == "1":
+            return 0
+        capacities = capacities or {}
+        rows = self.cursor.execute(
+            "SELECT * FROM draw_records ORDER BY id DESC"
+        ).fetchall()
+        seen: set[tuple[str, str, str, str, str]] = set()
+        counts: dict[tuple[str, str, str, str], int] = {}
+        selected = []
+        for row in rows:
+            key = (
+                str(row["platform"]),
+                str(row["group_id"]),
+                str(row["user_id"]),
+                str(row["kind"]),
+            )
+            capacity = max(1, int(capacities.get(str(row["kind"]), 1) or 1))
+            subject_key = (*key, str(row["subject_id"]))
+            if subject_key in seen:
+                continue
+            if counts.get(key, 0) >= capacity:
+                continue
+            seen.add(subject_key)
+            counts[key] = counts.get(key, 0) + 1
+            selected.append((capacity, row))
+        inserted = 0
+        for capacity, row in sorted(selected, key=lambda item: int(item[1]["id"])):
+            self._activate_relation(
+                group_id=str(row["group_id"]),
+                platform=str(row["platform"]),
+                user_id=str(row["user_id"]),
+                subject_id=str(row["subject_id"]),
+                subject_name=str(row["subject_name"]),
+                kind=str(row["kind"]),
+                user_name=str(row["user_name"] or ""),
+                capacity=capacity,
+                source_record_id=int(row["id"]),
+                drawn_at=str(row["created_at"]),
+                draw_date=str(row["draw_date"] or row["created_at"][:10]),
+            )
+            inserted += 1
+        self.set_meta("active_relations_seeded_v3", "1")
+        return inserted
 
     def reset_today(self, group_id: str, platform: str) -> int:
         """只重置当前平台当前群的今日记录。"""

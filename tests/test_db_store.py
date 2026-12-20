@@ -93,6 +93,68 @@ class RecordStoreTests(unittest.TestCase):
             set(),
         )
 
+    def test_active_relations_replace_oldest_at_capacity(self):
+        for subject in ("subject-1", "subject-2", "subject-3"):
+            self.store.add_and_activate(
+                group_id="group-1",
+                user_id="user-1",
+                subject_id=subject,
+                subject_name=subject,
+                with_at=False,
+                kind="狗狗",
+                platform="aiocqhttp",
+                user_name="发起者",
+                capacity=2,
+            )
+        active = self.store.active_relations(
+            "group-1", "aiocqhttp", user_id="user-1", kind="狗狗"
+        )
+        self.assertEqual(
+            [row["subject_id"] for row in active],
+            ["subject-2", "subject-3"],
+        )
+        self.assertEqual(
+            self.store.active_subject_ids("group-1", "aiocqhttp"),
+            {"subject-2", "subject-3"},
+        )
+
+    def test_active_relation_updates_existing_subject_without_duplicate(self):
+        for _ in range(2):
+            self.store.add_and_activate(
+                group_id="group-1",
+                user_id="user-1",
+                subject_id="subject-1",
+                subject_name="subject-1",
+                with_at=False,
+                kind="狗狗",
+                platform="aiocqhttp",
+                capacity=1,
+            )
+        active = self.store.active_relations(
+            "group-1", "aiocqhttp", user_id="user-1", kind="狗狗"
+        )
+        self.assertEqual(len(active), 1)
+
+    def test_seed_active_relations_from_history(self):
+        for index, subject in enumerate(("subject-1", "subject-2", "subject-3"), start=1):
+            self.store.add(
+                group_id="group-1",
+                user_id="user-1",
+                subject_id=subject,
+                subject_name=subject,
+                with_at=False,
+                kind="狗狗",
+                platform="aiocqhttp",
+                user_name="发起者",
+            )
+        inserted = self.store.seed_active_relations({"狗狗": 2})
+        self.assertEqual(inserted, 2)
+        active = self.store.active_relations(
+            "group-1", "aiocqhttp", user_id="user-1", kind="狗狗"
+        )
+        self.assertEqual([row["subject_id"] for row in active], ["subject-2", "subject-3"])
+        self.assertEqual(self.store.seed_active_relations({"狗狗": 2}), 0)
+
     def test_legacy_rows_are_migrated_to_aiocqhttp(self):
         self.store.close()
         conn = sqlite3.connect(self.path)

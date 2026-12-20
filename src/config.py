@@ -11,7 +11,6 @@ CONFIG_VERSION = 2
 LEGACY_CONFIG_MAP = {
     "identities": ("draw", "identities"),
     "excluded_users": ("draw", "excluded_users"),
-    "daily_limit": ("draw", "daily_limit"),
     "subject_unique_per_day": ("draw", "subject_unique_per_day"),
     "at_subject_default": ("draw", "at_subject_default"),
     "at_requester_default": ("draw", "at_requester_default"),

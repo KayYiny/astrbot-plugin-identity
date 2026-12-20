@@ -38,7 +38,7 @@ class ConfigValueTests(unittest.TestCase):
         }
         self.assertTrue(migrate_legacy_config(config))
         self.assertEqual(config["draw"]["identities"], ["狗狗", "主人"])
-        self.assertEqual(config["draw"]["daily_limit"], 3)
+        self.assertNotIn("daily_limit", config["draw"])
         self.assertEqual(config["activity"]["active_ratio"], 75)
         self.assertEqual(config["display"]["graph_max_nodes"], 200)
         self.assertEqual(config["_config_version"], 2)
