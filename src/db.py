@@ -209,6 +209,16 @@ class RecordStore:
     ) -> set[str]:
         return self.subjects_used_today(group_id, platform, kind)
 
+    def purge_inactive_relations(self) -> int:
+        """清理已经被替换的旧关系；历史仍保留在 draw_records 中。"""
+        self.cursor.execute(
+            "DELETE FROM active_identity_relations WHERE active=0"
+        )
+        deleted = self.cursor.rowcount
+        if deleted:
+            self.conn.commit()
+        return int(deleted or 0)
+
     def active_relations(
         self,
         group_id: str,
@@ -340,11 +350,12 @@ class RecordStore:
         ).fetchall()
         overflow = max(0, len(rows) - capacity + 1)
         if overflow:
+            # 历史抽取记录仍在 draw_records 中；有效关系表只保留当前关系，
+            # 被替换的旧关系直接删除，避免长期运行无限增长。
             for row in rows[:overflow]:
                 self.cursor.execute(
-                    "UPDATE active_identity_relations "
-                    "SET active=0, replaced_at=? WHERE id=?",
-                    (drawn_at, row["id"]),
+                    "DELETE FROM active_identity_relations WHERE id=?",
+                    (row["id"],),
                 )
 
         active_count = self.cursor.execute(

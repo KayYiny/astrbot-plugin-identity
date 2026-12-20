@@ -117,6 +117,23 @@ class RecordStoreTests(unittest.TestCase):
             self.store.active_subject_ids("group-1", "aiocqhttp"),
             {"subject-2", "subject-3"},
         )
+        self.assertEqual(
+            self.store.conn.execute(
+                "SELECT COUNT(*) FROM active_identity_relations"
+            ).fetchone()[0],
+            2,
+        )
+
+    def test_purge_inactive_relations(self):
+        self.store.conn.execute(
+            "INSERT INTO active_identity_relations "
+            "(platform, group_id, user_id, kind, subject_id, subject_name, "
+            "drawn_at, draw_date, active) VALUES "
+            "('aiocqhttp', 'group-1', 'user-1', 'x', 'old', 'old', "
+            "'2026-01-01 00:00:00', '2026-01-01', 0)"
+        )
+        self.store.conn.commit()
+        self.assertEqual(self.store.purge_inactive_relations(), 1)
 
     def test_active_relation_updates_existing_subject_without_duplicate(self):
         for _ in range(2):
