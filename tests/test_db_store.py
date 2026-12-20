@@ -111,7 +111,7 @@ class RecordStoreTests(unittest.TestCase):
         )
         self.assertEqual(
             [row["subject_id"] for row in active],
-            ["subject-2", "subject-3"],
+            ["subject-3", "subject-2"],
         )
         self.assertEqual(
             self.store.active_subject_ids("group-1", "aiocqhttp"),
@@ -169,7 +169,7 @@ class RecordStoreTests(unittest.TestCase):
         active = self.store.active_relations(
             "group-1", "aiocqhttp", user_id="user-1", kind="狗狗"
         )
-        self.assertEqual([row["subject_id"] for row in active], ["subject-2", "subject-3"])
+        self.assertEqual([row["subject_id"] for row in active], ["subject-3", "subject-2"])
         self.assertEqual(self.store.seed_active_relations({"狗狗": 2}), 0)
 
     def test_legacy_rows_are_migrated_to_aiocqhttp(self):

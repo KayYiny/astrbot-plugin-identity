@@ -238,7 +238,7 @@ class RecordStore:
         if kind:
             sql += " AND kind=?"
             params.append(kind)
-        sql += " ORDER BY kind, id"
+        sql += " ORDER BY kind, id DESC"
         return self.cursor.execute(sql, params).fetchall()
 
     def active_subject_ids(self, group_id: str, platform: str) -> set[str]:
@@ -325,7 +325,7 @@ class RecordStore:
         source_record_id: int | None,
         drawn_at: str,
         draw_date: str,
-    ) -> None:
+    ) -> list[dict]:
         capacity = max(1, int(capacity or 1))
         existing = self.cursor.execute(
             "SELECT id FROM active_identity_relations "
@@ -340,19 +340,28 @@ class RecordStore:
                 "WHERE id=?",
                 (subject_name, user_name, source_record_id, drawn_at, draw_date, existing["id"]),
             )
-            return
+            return []
 
         rows = self.cursor.execute(
-            "SELECT id FROM active_identity_relations "
+            "SELECT * FROM active_identity_relations "
             "WHERE platform=? AND group_id=? AND user_id=? AND kind=? AND active=1 "
             "ORDER BY id ASC",
             (platform, group_id, user_id, kind),
         ).fetchall()
         overflow = max(0, len(rows) - capacity + 1)
+        replaced: list[dict] = []
         if overflow:
             # 历史抽取记录仍在 draw_records 中；有效关系表只保留当前关系，
             # 被替换的旧关系直接删除，避免长期运行无限增长。
             for row in rows[:overflow]:
+                replaced.append(
+                    {
+                        "kind": str(row["kind"]),
+                        "subject_id": str(row["subject_id"]),
+                        "subject_name": str(row["subject_name"]),
+                        "user_name": str(row["user_name"] or ""),
+                    }
+                )
                 self.cursor.execute(
                     "DELETE FROM active_identity_relations WHERE id=?",
                     (row["id"],),
@@ -382,6 +391,7 @@ class RecordStore:
                 draw_date,
             ),
         )
+        return replaced
 
     def add_and_activate(
         self,
@@ -395,7 +405,7 @@ class RecordStore:
         platform: str = "",
         user_name: str = "",
         capacity: int = 1,
-    ) -> int:
+    ) -> tuple[int, list[dict]]:
         """写入每日抽取记录，并同步更新当前有效身份关系。"""
         with self.conn:
             self.cursor.execute(
@@ -416,7 +426,7 @@ class RecordStore:
                 ),
             )
             record_id = int(self.cursor.lastrowid)
-            self._activate_relation(
+            replaced = self._activate_relation(
                 group_id=group_id,
                 platform=platform,
                 user_id=user_id,
@@ -429,7 +439,7 @@ class RecordStore:
                 drawn_at=datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
                 draw_date=_today(),
             )
-            return record_id
+            return record_id, replaced
 
     def seed_active_relations(self, capacities: dict[str, int] | None = None) -> int:
         """首次升级时，从历史抽取记录重建当前有效身份关系。"""

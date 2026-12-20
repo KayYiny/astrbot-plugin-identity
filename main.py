@@ -1,4 +1,4 @@
-"""随机抽身份插件 v2.8.2
+"""随机抽身份插件 v2.8.3
 
 最大的变化是**支持 QQ 官方机器人**（``qq_official`` / ``qq_official_webhook``）：
 当前 QQ 官方适配器没有「获取群成员列表」接口，本插件改为在群里被动累积成员资料
@@ -46,7 +46,7 @@ except Exception as _graph_import_error:  # pragma: no cover - 仅在模块损�
     render_relation_graph = None
     logger.warning(f"关系图模块加载失败，榜单将使用文字版: {_graph_import_error}")
 
-PLUGIN_VERSION = "v2.8.2"
+PLUGIN_VERSION = "v2.8.3"
 
 # 关系图里同一种身份固定同一种颜色；身份多于颜色数时按顺序循环。
 GRAPH_COLORS = (
@@ -381,7 +381,7 @@ class RandomIdentityPlugin(Star):
         await self.profiles.refresh_user(event, subject_id)
         subject_name = self._resolve_name(event, subject_id, target.get("name") or "")
         avatar_url = self.profiles.avatar_url(self, event, subject_id)
-        self.store.add_and_activate(
+        _record_id, replaced_rows = self.store.add_and_activate(
             group_id=group_id,
             user_id=user_id,
             subject_id=subject_id,
@@ -409,6 +409,7 @@ class RandomIdentityPlugin(Star):
             with_at_requester=self._at_requester_default(),
             sender_name=sender_name,
             current_rows=current_rows,
+            replaced_rows=replaced_rows,
         )
 
     # ---------- 动态指令：今日{身份} / 抽{身份} ----------
@@ -483,6 +484,7 @@ class RandomIdentityPlugin(Star):
             else set()
         )
         rows: list[dict] = []
+        replaced_rows: list[dict] = []
         for index, kind in enumerate(to_draw):
             normal_pool = pool
             if self._unique_subject():
@@ -513,7 +515,7 @@ class RandomIdentityPlugin(Star):
             subject_id = str(target["user_id"])
             await self.profiles.refresh_user(event, subject_id)
             subject_name = self._resolve_name(event, subject_id, target.get("name") or "")
-            self.store.add_and_activate(
+            _record_id, replaced = self.store.add_and_activate(
                 group_id=group_id,
                 user_id=user_id,
                 subject_id=subject_id,
@@ -524,6 +526,7 @@ class RandomIdentityPlugin(Star):
                 user_name=sender_name,
                 capacity=self._capacity_for(kind),
             )
+            replaced_rows.extend(replaced)
             rows.append(
                 {
                     "kind": kind,
@@ -544,6 +547,7 @@ class RandomIdentityPlugin(Star):
             user_id=user_id,
             rows=rows,
             previous=previous,
+            replaced=replaced_rows,
             with_at_requester=self._at_requester_default(),
             sender_name=sender_name,
         )

@@ -57,10 +57,18 @@ class RenderTests(unittest.TestCase):
         self.assertEqual(
             lines,
             [
-                "✅ 发起者的主人：A、C",
-                "✅ 发起者的狗狗：B",
+                "发起者的主人：A、C",
+                "发起者的狗狗：B",
             ],
         )
+
+    def test_current_identity_lines_can_strike_replaced_names(self):
+        lines = current_identity_lines(
+            "发起者",
+            [{"kind": "主人", "name": "A"}],
+            struck=True,
+        )
+        self.assertEqual(lines, ["发起者的主人：A\u0336"])
 
 
 if __name__ == "__main__":
