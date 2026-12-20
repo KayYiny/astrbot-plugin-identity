@@ -4,7 +4,7 @@ from tests._stubs import At, FakeEvent, install
 
 install()
 
-from src.render import draw_result, escape_markdown  # noqa: E402
+from src.render import current_identity_lines, draw_result, escape_markdown  # noqa: E402
 
 
 class RenderTests(unittest.TestCase):
@@ -44,6 +44,23 @@ class RenderTests(unittest.TestCase):
 
     def test_markdown_special_chars_are_escaped(self):
         self.assertEqual(escape_markdown("a_b*c"), r"a\_b\*c")
+
+    def test_current_identity_lines_group_same_kind(self):
+        lines = current_identity_lines(
+            "发起者",
+            [
+                {"kind": "主人", "name": "A"},
+                {"kind": "狗狗", "name": "B"},
+                {"kind": "主人", "name": "C"},
+            ],
+        )
+        self.assertEqual(
+            lines,
+            [
+                "✅ 发起者的主人：A、C",
+                "✅ 发起者的狗狗：B",
+            ],
+        )
 
 
 if __name__ == "__main__":

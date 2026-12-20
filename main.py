@@ -1,4 +1,4 @@
-"""随机抽身份插件 v2.8.1
+"""随机抽身份插件 v2.8.2
 
 最大的变化是**支持 QQ 官方机器人**（``qq_official`` / ``qq_official_webhook``）：
 当前 QQ 官方适配器没有「获取群成员列表」接口，本插件改为在群里被动累积成员资料
@@ -31,7 +31,13 @@ from .src.profiles import (
     platform_name,
     resolve_appid,
 )
-from .src.render import batch_result, draw_result, set_result_flags, text_result
+from .src.render import (
+    batch_result,
+    current_identity_lines,
+    draw_result,
+    set_result_flags,
+    text_result,
+)
 from .src.store import SCHEMA_VERSION, get_data_dir, migrate_legacy_data
 
 try:  # 渲染模块不可用时插件照常加载，榜单回退文字版
@@ -40,7 +46,7 @@ except Exception as _graph_import_error:  # pragma: no cover - 仅在模块损�
     render_relation_graph = None
     logger.warning(f"关系图模块加载失败，榜单将使用文字版: {_graph_import_error}")
 
-PLUGIN_VERSION = "v2.8.1"
+PLUGIN_VERSION = "v2.8.2"
 
 # 关系图里同一种身份固定同一种颜色；身份多于颜色数时按顺序循环。
 GRAPH_COLORS = (
@@ -329,10 +335,7 @@ class RandomIdentityPlugin(Star):
             current_rows = self._current_identity_rows(event, user_id)
             lines = [f"你今天已经抽过{kind}了，明天再来吧！", "", "当前拥有的身份："]
             if current_rows:
-                lines.extend(
-                    f"✅ {sender_name}的{row['kind']}：{row['name']}"
-                    for row in current_rows
-                )
+                lines.extend(current_identity_lines(sender_name, current_rows))
             else:
                 lines.append("暂无有效身份")
             yield text_result(event, "\n".join(lines))
@@ -462,10 +465,7 @@ class RandomIdentityPlugin(Star):
         if not to_draw:
             lines = ["你今天已经抽满了所有身份，明天再来吧~", "", "当前拥有的身份："]
             if current_rows:
-                lines.extend(
-                    f"✅ {sender_name}的{row['kind']}：{row['name']}"
-                    for row in current_rows
-                )
+                lines.extend(current_identity_lines(sender_name, current_rows))
             else:
                 lines.append("暂无有效身份")
             yield text_result(event, "\n".join(lines))
@@ -578,8 +578,7 @@ class RandomIdentityPlugin(Star):
         for kind in identities:
             names = by_kind.get(kind, [])
             if names:
-                for name in names:
-                    lines.append(f"✅ {sender_name}的{kind}：{name}")
+                lines.append(f"✅ {sender_name}的{kind}：{'、'.join(names)}")
             else:
                 lines.append(f"⬜ {kind}：未拥有")
         yield text_result(event, "\n".join(lines))

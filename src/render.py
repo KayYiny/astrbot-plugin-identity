@@ -100,6 +100,24 @@ def chain_result(plugin, event, chain: list):
     return result
 
 
+def current_identity_lines(sender_name: str, rows) -> list[str]:
+    """把同一种身份合并成一行，多个对象用、分隔。"""
+    grouped: dict[str, list[str]] = {}
+    for row in rows or []:
+        if isinstance(row, dict):
+            kind = str(row.get("kind", "") or "")
+            name = str(row.get("name") or row.get("subject_name") or "")
+        else:
+            kind, name = (str(row[0]), str(row[1])) if row else ("", "")
+        if not kind:
+            continue
+        grouped.setdefault(kind, []).append(name or "未知")
+    return [
+        f"✅ {sender_name}的{kind}：{'、'.join(names)}"
+        for kind, names in grouped.items()
+    ]
+
+
 def _requester_prefix(user_id: str, with_at_requester: bool) -> list:
     if with_at_requester and user_id:
         return [Comp.At(qq=user_id)]
@@ -128,10 +146,7 @@ def draw_result(
     official_md = markdown_enabled(plugin, event)
     show_avatar = bool(get_config_value(plugin.config, "show_avatar", True, "display")) and bool(avatar_url)
     if current_rows:
-        current_lines = "\n".join(
-            f"✅ {sender_name}的{row.get('kind', '')}：{row.get('name', '')}"
-            for row in current_rows
-        )
+        current_lines = "\n".join(current_identity_lines(sender_name, current_rows))
         suffix = f"{suffix}\n\n当前拥有的身份：\n{current_lines}" if suffix else f"当前拥有的身份：\n{current_lines}"
 
     prefix = _requester_prefix(user_id, with_at_requester)
@@ -201,8 +216,8 @@ def batch_result(
                 chain.append(_MarkdownText(f"\n{_markdown_image(row['avatar'], 120)}"))
         if previous:
             chain.append(Comp.Plain("\n\n当前拥有的身份：\n"))
-            for kind, name in previous:
-                chain.append(Comp.Plain(f"\n✅ {sender_name}的{kind}：{name}"))
+            for line in current_identity_lines(sender_name, previous):
+                chain.append(Comp.Plain(f"\n{line}"))
         if suffix:
             chain.append(Comp.Plain(f"\n\n{suffix}"))
         result = event.chain_result(_official_chain(chain))
@@ -217,8 +232,7 @@ def batch_result(
         if previous:
             lines.append("")
             lines.append("当前拥有的身份：")
-            for kind, name in previous:
-                lines.append(f"✅ {sender_name}的{kind}：{name}")
+            lines.extend(current_identity_lines(sender_name, previous))
         if suffix:
             lines.append("")
             lines.append(suffix)
@@ -231,8 +245,8 @@ def batch_result(
             chain.append(Comp.Image.fromURL(row["avatar"]))
     if previous:
         chain.append(Comp.Plain("\n\n当前拥有的身份：\n"))
-        for kind, name in previous:
-            chain.append(Comp.Plain(f"\n✅ {sender_name}的{kind}：{name}"))
+        for line in current_identity_lines(sender_name, previous):
+            chain.append(Comp.Plain(f"\n{line}"))
     if suffix:
         chain.append(Comp.Plain(f"\n\n{suffix}"))
     return event.chain_result(chain)
