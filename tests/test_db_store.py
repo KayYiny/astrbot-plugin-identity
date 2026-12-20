@@ -77,6 +77,22 @@ class RecordStoreTests(unittest.TestCase):
             "Discord Name",
         )
 
+    def test_subjects_used_today_can_cross_identity_types(self):
+        self._add("aiocqhttp", kind="狗狗")
+        self._add("aiocqhttp", kind="主人", user_id="user-2")
+        self.assertEqual(
+            self.store.subjects_used_today("group-1", "aiocqhttp"),
+            {"subject-1"},
+        )
+        self.assertEqual(
+            self.store.subjects_used_today("group-1", "aiocqhttp", "主人"),
+            {"subject-1"},
+        )
+        self.assertEqual(
+            self.store.subjects_used_today("group-1", "discord"),
+            set(),
+        )
+
     def test_legacy_rows_are_migrated_to_aiocqhttp(self):
         self.store.close()
         conn = sqlite3.connect(self.path)

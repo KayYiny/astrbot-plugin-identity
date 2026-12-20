@@ -1,4 +1,4 @@
-"""随机抽身份插件 v2.6.0
+"""随机抽身份插件 v2.7.0
 
 最大的变化是**支持 QQ 官方机器人**（``qq_official`` / ``qq_official_webhook``）：
 当前 QQ 官方适配器没有「获取群成员列表」接口，本插件改为在群里被动累积成员资料
@@ -20,6 +20,7 @@ from astrbot.api import AstrBotConfig, logger
 from astrbot.api.event import AstrMessageEvent, filter
 from astrbot.api.star import Context, Star
 
+from .src.config import get_config_value, migrate_legacy_config
 from .src.db import RecordStore
 from .src.members import build_pool, fetch_roster, pool_snapshot
 from .src.picker import describe_pool, pick
@@ -39,7 +40,7 @@ except Exception as _graph_import_error:  # pragma: no cover - 仅在模块损�
     render_relation_graph = None
     logger.warning(f"关系图模块加载失败，榜单将使用文字版: {_graph_import_error}")
 
-PLUGIN_VERSION = "v2.6.0"
+PLUGIN_VERSION = "v2.7.0"
 
 # 关系图里同一种身份固定同一种颜色；身份多于颜色数时按顺序循环。
 GRAPH_COLORS = (
@@ -88,6 +89,7 @@ class RandomIdentityPlugin(Star):
     def __init__(self, context: Context, config: AstrBotConfig):
         super().__init__(context)
         self.config = config
+        migrate_legacy_config(self.config)
 
         data_dir = get_data_dir()
         migrate_legacy_data(data_dir)
@@ -100,9 +102,9 @@ class RandomIdentityPlugin(Star):
 
         self.profiles = ProfileCache(
             self.profile_path,
-            retention_days=self._int_config("profile_retention_days", 60),
-            max_users_per_group=self._int_config("max_members_per_group", 500),
-            collect_mentions=bool(self.config.get("qq_official_collect_mentions", True)),
+            retention_days=self._int_config("profile_retention_days", 60, "data"),
+            max_users_per_group=self._int_config("max_members_per_group", 500, "data"),
+            collect_mentions=self._bool_config("qq_official_collect_mentions", True, "qq_official"),
         )
         self._last_prune = time.time()
 
@@ -114,14 +116,21 @@ class RandomIdentityPlugin(Star):
 
     # ---------- 配置 ----------
 
-    def _int_config(self, key: str, default: int) -> int:
+    def config_value(self, key: str, default=None, group: str = ""):
+        """读取分组配置，并兼容 v2.x 的扁平配置文件。"""
+        return get_config_value(self.config, key, default, group)
+
+    def _int_config(self, key: str, default: int, group: str = "") -> int:
         try:
-            return int(self.config.get(key, default))
+            return int(self.config_value(key, default, group))
         except (TypeError, ValueError):
             return default
 
+    def _bool_config(self, key: str, default: bool, group: str = "") -> bool:
+        return bool(self.config_value(key, default, group))
+
     def _identities(self) -> list[str]:
-        raw = self.config.get("identities", []) or []
+        raw = self.config_value("identities", [], "draw") or []
         identities: list[str] = []
         for item in raw:
             name = str(item).strip()
@@ -130,25 +139,30 @@ class RandomIdentityPlugin(Star):
         return identities
 
     def _active_days(self) -> int:
-        return max(0, self._int_config("active_days", 7))
+        return max(0, self._int_config("active_days", 7, "activity"))
 
     def _active_ratio(self) -> int:
-        return min(100, max(0, self._int_config("active_ratio", 90)))
+        return min(100, max(0, self._int_config("active_ratio", 90, "activity")))
 
     def _daily_limit(self) -> int:
-        return max(1, self._int_config("daily_limit", 1))
+        return max(1, self._int_config("daily_limit", 1, "draw"))
 
     def _graph_max_nodes(self) -> int:
-        return max(5, min(200, self._int_config("graph_max_nodes", 40)))
+        # 0 表示不限制；正数时限制为 1~1000。
+        value = self._int_config("graph_max_nodes", 200, "display")
+        return 0 if value == 0 else max(1, min(1000, value))
+
+    def _linked_subject_ratio(self) -> int:
+        return min(100, max(0, self._int_config("linked_subject_ratio", 40, "activity")))
 
     def _at_requester_default(self) -> bool:
-        return bool(self.config.get("at_requester_default", True))
+        return self._bool_config("at_requester_default", True, "draw")
 
     def _unique_subject(self) -> bool:
-        return bool(self.config.get("subject_unique_per_day", False))
+        return self._bool_config("subject_unique_per_day", False, "draw")
 
     def _keyword_allowed(self, event: AstrMessageEvent) -> bool:
-        if bool(self.config.get("keyword_trigger_enabled", True)):
+        if self._bool_config("keyword_trigger_enabled", True, "draw"):
             return True
         return bool(getattr(event, "is_at_or_wake_command", False))
 
@@ -161,7 +175,7 @@ class RandomIdentityPlugin(Star):
     def _excluded_ids(self, *extra: str) -> set[str]:
         excluded = {
             str(item).strip()
-            for item in (self.config.get("excluded_users", []) or [])
+            for item in (self.config_value("excluded_users", [], "draw") or [])
             if str(item).strip()
         }
         excluded.update({"0"})
@@ -250,11 +264,6 @@ class RandomIdentityPlugin(Star):
 
         roster = await fetch_roster(event)
         pool = build_pool(self.profiles, event, roster, self._excluded_ids(user_id, bot_id))
-        if self._unique_subject():
-            used = self.store.subject_used_today(group_id, platform, kind)
-            filtered = [item for item in pool if item["user_id"] not in used]
-            if filtered:
-                pool = filtered
         logger.debug(
             f"抽取候选 group={group_id} kind={kind} "
             f"{describe_pool(pool, self._active_days())}"
@@ -286,12 +295,34 @@ class RandomIdentityPlugin(Star):
             )
             return
 
+        fresh_drawer = not self.store.today_user_records(group_id, platform, user_id)
         pool = await self._candidates(event, user_id, kind)
         if not pool:
             yield text_result(event, self._empty_pool_hint(event, user_id))
             return
 
-        target = pick(pool, active_days=self._active_days(), active_ratio=self._active_ratio())
+        normal_pool = pool
+        if self._unique_subject():
+            used = self.store.subject_used_today(group_id, platform, kind)
+            filtered = [item for item in pool if item["user_id"] not in used]
+            if filtered:
+                normal_pool = filtered
+
+        linked_candidates = []
+        if fresh_drawer:
+            linked_ids = self.store.subjects_used_today(group_id, platform)
+            linked_candidates = [
+                item for item in pool if str(item.get("user_id")) in linked_ids
+            ]
+        target = pick(
+            pool,
+            active_days=self._active_days(),
+            active_ratio=self._active_ratio(),
+            linked_candidates=linked_candidates,
+            fallback_candidates=normal_pool,
+            linked_ratio=self._linked_subject_ratio(),
+            use_link_bias=fresh_drawer,
+        )
         if target is None:
             yield text_result(event, self._empty_pool_hint(event, user_id))
             return
@@ -351,7 +382,7 @@ class RandomIdentityPlugin(Star):
             return
 
         with_at = bool(match.group(2))
-        if not with_at and bool(self.config.get("at_subject_default", False)):
+        if not with_at and self._bool_config("at_subject_default", False, "draw"):
             with_at = True
 
         async for result in self._draw_one(event, identity, with_at):
@@ -405,18 +436,37 @@ class RandomIdentityPlugin(Star):
             yield text_result(event, self._empty_pool_hint(event, user_id))
             return
 
+        fresh_drawer = not drawn
+        linked_ids = (
+            self.store.subjects_used_today(group_id, platform)
+            if fresh_drawer
+            else set()
+        )
         rows: list[dict] = []
-        for kind in to_draw:
-            candidates = pool
+        for index, kind in enumerate(to_draw):
+            normal_pool = pool
             if self._unique_subject():
                 used = self.store.subject_used_today(group_id, platform, kind)
-                filtered = [item for item in candidates if item["user_id"] not in used]
+                filtered = [item for item in pool if item["user_id"] not in used]
                 if filtered:
-                    candidates = filtered
+                    normal_pool = filtered
+            linked_candidates = (
+                [
+                    item
+                    for item in pool
+                    if str(item.get("user_id")) in linked_ids
+                ]
+                if fresh_drawer and index == 0
+                else []
+            )
             target = pick(
-                candidates,
+                pool,
                 active_days=self._active_days(),
                 active_ratio=self._active_ratio(),
+                linked_candidates=linked_candidates,
+                fallback_candidates=normal_pool,
+                linked_ratio=self._linked_subject_ratio(),
+                use_link_bias=fresh_drawer and index == 0,
             )
             if target is None:
                 continue
@@ -671,7 +721,7 @@ class RandomIdentityPlugin(Star):
         text_body = self._leaderboard_text(event, rows, target)
         hint = self._all_identities_hint() if all_identities else ""
 
-        if force_text or not bool(self.config.get("graph_output", True)):
+        if force_text or not self._bool_config("graph_output", True, "display"):
             yield text_result(event, f"{text_body}\n\n{hint}" if hint else text_body)
             return
 
@@ -689,8 +739,8 @@ class RandomIdentityPlugin(Star):
                 title=title,
                 nodes=nodes,
                 edges=edges,
-                show_avatar=bool(self.config.get("graph_show_avatar", True)),
-                max_nodes=graph_max_nodes,
+                show_avatar=self._bool_config("graph_show_avatar", True, "display"),
+                max_nodes=graph_max_nodes if graph_max_nodes > 0 else max(1, len(nodes)),
             )
         except Exception as exc:
             logger.warning(f"关系图渲染异常，回退文字版: {exc}")
@@ -702,7 +752,7 @@ class RandomIdentityPlugin(Star):
             return
 
         notices = []
-        if len(nodes) > graph_max_nodes:
+        if graph_max_nodes > 0 and len(nodes) > graph_max_nodes:
             notices.append(
                 f"关系图最多展示 {graph_max_nodes} 个节点，本图省略了 "
                 f"{len(nodes) - graph_max_nodes} 人；文字版仍包含完整记录。"
@@ -793,7 +843,7 @@ class RandomIdentityPlugin(Star):
         identities = self._identities()
         active_days = self._active_days()
         active_ratio = self._active_ratio()
-        excluded_count = len(self.config.get("excluded_users", []) or [])
+        excluded_count = len(self.config_value("excluded_users", [], "draw") or [])
         platform = platform_name(event)
 
         identity_cmds = "\n".join(
@@ -805,6 +855,11 @@ class RandomIdentityPlugin(Star):
             f"已启用（近 {active_days} 天，{active_ratio}% 概率优先抽活跃群友）"
             if active_days > 0 and active_ratio > 0
             else "已关闭（纯随机）"
+        )
+        linked_text = (
+            f"{self._linked_subject_ratio()}% 概率优先连接今天已被抽中的人"
+            if self._linked_subject_ratio() > 0
+            else "已关闭"
         )
 
         help_text = f"""=== 随机抽身份 帮助 {PLUGIN_VERSION} ===
@@ -831,8 +886,9 @@ class RandomIdentityPlugin(Star):
 ⚙️ 当前配置：
     • 身份列表：{'、'.join(identities) if identities else '（空）'}
     • 活跃抽取：{active_text}
+    • 关系连结：{linked_text}
     • 排除用户：{excluded_count} 个
-    • 关系图节点上限：{self._graph_max_nodes()} 个
+    • 关系图节点上限：{"不限制" if self._graph_max_nodes() == 0 else f"{self._graph_max_nodes()} 个"}
     • 默认 @ 发起者：{'开启' if self._at_requester_default() else '关闭'}
     • 当前平台：{platform}"""
 

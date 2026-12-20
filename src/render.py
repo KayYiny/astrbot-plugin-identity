@@ -15,6 +15,7 @@ from urllib.parse import quote
 
 import astrbot.api.message_components as Comp
 
+from .config import get_config_value
 from .profiles import is_qq_official
 
 _MARKDOWN_SPECIAL = re.compile(r"([\\`*_{}\[\]()#+\-.!|>~<])")
@@ -27,7 +28,7 @@ def escape_markdown(text: str) -> str:
 def markdown_enabled(plugin, event) -> bool:
     if not is_qq_official(event):
         return False
-    return bool(plugin.config.get("qq_official_markdown", True))
+    return bool(get_config_value(plugin.config, "qq_official_markdown", True, "qq_official"))
 
 
 def _markdown_image(url: str, size: int = 224) -> str:
@@ -124,7 +125,7 @@ def draw_result(
     ``with_at`` 控制是否 @ 被抽中者；``with_at_requester`` 独立控制是否 @ 发起者。
     """
     official_md = markdown_enabled(plugin, event)
-    show_avatar = bool(plugin.config.get("show_avatar", True)) and bool(avatar_url)
+    show_avatar = bool(get_config_value(plugin.config, "show_avatar", True, "display")) and bool(avatar_url)
 
     prefix = _requester_prefix(user_id, with_at_requester)
     headline = f"{sender_name}的今日{kind}是："
@@ -181,7 +182,7 @@ def batch_result(
     sender_name: str = "",
 ):
     """「来随机吧」的批量结果。"""
-    show_avatar = bool(plugin.config.get("show_avatar", True))
+    show_avatar = bool(get_config_value(plugin.config, "show_avatar", True, "display"))
     header = "为你一次性抽取的今日身份如下："
     prefix = _requester_prefix(user_id, with_at_requester)
 

@@ -1,4 +1,201 @@
 {
+    "draw": {
+        "type": "object",
+        "title": "抽取规则",
+        "description": "配置身份、候选排除、每日次数与 @ 行为。",
+        "collapsed": false,
+        "items": {
+            "identities": {
+                "type": "list",
+                "title": "身份角色列表",
+                "description": "每行填写一个身份名称。填好后即可使用「今日{名称}」或「抽{名称}」指令来抽取。",
+                "default": [],
+                "items": {
+                    "type": "string",
+                    "title": "身份名称"
+                }
+            },
+            "excluded_users": {
+                "type": "list",
+                "title": "排除用户列表",
+                "description": "在此列表中的用户不会被抽中。OneBot 平台填 QQ 号，QQ 官方机器人填 openid（可用「成员池」指令查看）。",
+                "default": [],
+                "items": {
+                    "type": "string",
+                    "title": "用户 ID"
+                }
+            },
+            "daily_limit": {
+                "type": "int",
+                "title": "每个身份每日可抽次数",
+                "description": "每个用户每天对每个身份最多抽取几次。默认 1。",
+                "default": 1,
+                "slider": {
+                    "min": 1,
+                    "max": 100,
+                    "step": 1
+                }
+            },
+            "subject_unique_per_day": {
+                "type": "bool",
+                "title": "同一天不重复抽到同一人",
+                "description": "开启后，同一身份当天不会重复抽到已经被抽中过的群友（人不够时会自动放宽）。",
+                "default": false
+            },
+            "at_subject_default": {
+                "type": "bool",
+                "title": "默认 @ 被抽中者",
+                "description": "开启后「今日{身份}」默认就会 @ 对方；关闭时需要在指令末尾加 @ 才会 @ 人。",
+                "default": false
+            },
+            "at_requester_default": {
+                "type": "bool",
+                "title": "默认 @ 发起者",
+                "description": "开启后抽取结果会 @ 发起抽取的群友；关闭后只显示发起者昵称。该选项与「@ 被抽中者」相互独立。",
+                "default": true
+            },
+            "keyword_trigger_enabled": {
+                "type": "bool",
+                "title": "免唤醒触发",
+                "description": "开启后群里直接发「今日{身份}」就会响应，不需要先 @ Bot。关闭后必须 @ Bot 或使用指令前缀。",
+                "default": true
+            }
+        }
+    },
+    "activity": {
+        "type": "object",
+        "title": "活跃与关系连结",
+        "description": "控制活跃群友权重，并让新用户更容易接入今天已经形成的关系网。",
+        "collapsed": false,
+        "items": {
+            "active_days": {
+                "type": "int",
+                "title": "活跃天数",
+                "description": "多少天内有发言算活跃群友。设为 0 表示关闭活跃权重（纯随机）。",
+                "default": 7,
+                "slider": {
+                    "min": 0,
+                    "max": 365,
+                    "step": 1
+                }
+            },
+            "active_ratio": {
+                "type": "int",
+                "title": "活跃优先概率(%)",
+                "description": "开启活跃天数后，多大比例的概率优先从活跃群友中抽取。100 表示完全只抽活跃群友。",
+                "default": 90,
+                "slider": {
+                    "min": 0,
+                    "max": 100,
+                    "step": 1
+                }
+            },
+            "linked_subject_ratio": {
+                "type": "int",
+                "title": "已抽中者连结概率(%)",
+                "description": "全新用户当天首次抽卡时，有多大几率优先抽到今天已经被别人抽中的人，用于把分散的关系网连接起来。0 表示关闭。",
+                "default": 40,
+                "slider": {
+                    "min": 0,
+                    "max": 100,
+                    "step": 5
+                }
+            }
+        }
+    },
+    "display": {
+        "type": "object",
+        "title": "展示与关系图",
+        "description": "控制头像、榜单文字/图片和关系图容量。",
+        "collapsed": true,
+        "items": {
+            "show_avatar": {
+                "type": "bool",
+                "title": "显示头像",
+                "description": "是否在抽取结果中附带被抽中群友的头像。",
+                "default": true
+            },
+            "graph_output": {
+                "type": "bool",
+                "title": "榜单输出关系图",
+                "description": "开启后「今日身份榜单 XX」默认发送关系图图片（力导向布局，多对多）；关闭则保持纯文字榜单。也可以用「今日身份榜单 文字 XX」强制看文字版。",
+                "default": true
+            },
+            "graph_show_avatar": {
+                "type": "bool",
+                "title": "关系图显示头像",
+                "description": "关系图节点是否下载并显示群友头像。关闭后节点显示为带名字首字的浅色圆圈（头像下载失败时也会自动回退成这样）。",
+                "default": true
+            },
+            "graph_max_nodes": {
+                "type": "int",
+                "title": "关系图最多节点数",
+                "description": "关系图最多展示多少个节点。设为 0 表示不限制；超出正数上限时优先展示连接数较多的节点，并提示省略人数。",
+                "default": 200,
+                "slider": {
+                    "min": 0,
+                    "max": 1000,
+                    "step": 10
+                }
+            }
+        }
+    },
+    "qq_official": {
+        "type": "object",
+        "title": "QQ 官方机器人",
+        "description": "QQ 官方适配器的成员缓存、Markdown 和头像设置。",
+        "collapsed": true,
+        "items": {
+            "qq_official_collect_mentions": {
+                "type": "bool",
+                "title": "记录被 @ 的成员",
+                "description": "QQ 官方机器人除了记录发言者，是否连消息里被 @ 的成员一并记录进成员池。建议开启。",
+                "default": true
+            },
+            "qq_official_markdown": {
+                "type": "bool",
+                "title": "QQ官方使用 Markdown 回复",
+                "description": "开启后可正常 @ 群友并内嵌头像。若机器人未开通 markdown 权限导致显示异常，可关闭改用纯文本。",
+                "default": true
+            },
+            "qq_official_appid": {
+                "type": "string",
+                "title": "QQ官方 AppID（可选）",
+                "description": "通常能自动从平台适配器读取。若官机头像显示不出来，可在这里手动填写机器人 AppID。",
+                "default": ""
+            }
+        }
+    },
+    "data": {
+        "type": "object",
+        "title": "成员缓存与数据",
+        "description": "成员资料缓存的保留时间和容量。",
+        "collapsed": true,
+        "items": {
+            "profile_retention_days": {
+                "type": "int",
+                "title": "成员资料保留天数",
+                "description": "多久没有发言的群友会从成员池中清理掉。QQ 官方机器人靠这份资料取名，建议 30~90 天。",
+                "default": 60,
+                "slider": {
+                    "min": 1,
+                    "max": 365,
+                    "step": 1
+                }
+            },
+            "max_members_per_group": {
+                "type": "int",
+                "title": "每群最多记录成员数",
+                "description": "成员资料缓存的容量上限，超出后按最近活跃时间淘汰。",
+                "default": 500,
+                "slider": {
+                    "min": 20,
+                    "max": 5000,
+                    "step": 10
+                }
+            }
+        }
+    },
     "identities": {
         "type": "list",
         "title": "身份角色列表",
@@ -7,7 +204,8 @@
         "items": {
             "type": "string",
             "title": "身份名称"
-        }
+        },
+        "invisible": true
     },
     "excluded_users": {
         "type": "list",
@@ -17,29 +215,8 @@
         "items": {
             "type": "string",
             "title": "用户 ID"
-        }
-    },
-    "active_days": {
-        "type": "int",
-        "title": "活跃天数",
-        "description": "多少天内有发言算活跃群友。设为 0 表示关闭活跃权重（纯随机）。",
-        "default": 7,
-        "slider": {
-            "min": 0,
-            "max": 365,
-            "step": 1
-        }
-    },
-    "active_ratio": {
-        "type": "int",
-        "title": "活跃优先概率(%)",
-        "description": "开启活跃天数后，多大比例的概率优先从活跃群友中抽取。100 表示完全只抽活跃群友。",
-        "default": 90,
-        "slider": {
-            "min": 0,
-            "max": 100,
-            "step": 1
-        }
+        },
+        "invisible": true
     },
     "daily_limit": {
         "type": "int",
@@ -50,60 +227,126 @@
             "min": 1,
             "max": 100,
             "step": 1
-        }
+        },
+        "invisible": true
     },
     "subject_unique_per_day": {
         "type": "bool",
         "title": "同一天不重复抽到同一人",
         "description": "开启后，同一身份当天不会重复抽到已经被抽中过的群友（人不够时会自动放宽）。",
-        "default": false
+        "default": false,
+        "invisible": true
     },
     "at_subject_default": {
         "type": "bool",
         "title": "默认 @ 被抽中者",
         "description": "开启后「今日{身份}」默认就会 @ 对方；关闭时需要在指令末尾加 @ 才会 @ 人。",
-        "default": false
+        "default": false,
+        "invisible": true
     },
     "at_requester_default": {
         "type": "bool",
         "title": "默认 @ 发起者",
         "description": "开启后抽取结果会 @ 发起抽取的群友；关闭后只显示发起者昵称。该选项与「@ 被抽中者」相互独立。",
-        "default": true
+        "default": true,
+        "invisible": true
     },
     "keyword_trigger_enabled": {
         "type": "bool",
         "title": "免唤醒触发",
         "description": "开启后群里直接发「今日{身份}」就会响应，不需要先 @ Bot。关闭后必须 @ Bot 或使用指令前缀。",
-        "default": true
+        "default": true,
+        "invisible": true
+    },
+    "active_days": {
+        "type": "int",
+        "title": "活跃天数",
+        "description": "多少天内有发言算活跃群友。设为 0 表示关闭活跃权重（纯随机）。",
+        "default": 7,
+        "slider": {
+            "min": 0,
+            "max": 365,
+            "step": 1
+        },
+        "invisible": true
+    },
+    "active_ratio": {
+        "type": "int",
+        "title": "活跃优先概率(%)",
+        "description": "开启活跃天数后，多大比例的概率优先从活跃群友中抽取。100 表示完全只抽活跃群友。",
+        "default": 90,
+        "slider": {
+            "min": 0,
+            "max": 100,
+            "step": 1
+        },
+        "invisible": true
+    },
+    "linked_subject_ratio": {
+        "type": "int",
+        "title": "已抽中者连结概率(%)",
+        "description": "全新用户当天首次抽卡时，有多大几率优先抽到今天已经被别人抽中的人，用于把分散的关系网连接起来。0 表示关闭。",
+        "default": 40,
+        "slider": {
+            "min": 0,
+            "max": 100,
+            "step": 5
+        },
+        "invisible": true
     },
     "show_avatar": {
         "type": "bool",
         "title": "显示头像",
         "description": "是否在抽取结果中附带被抽中群友的头像。",
-        "default": true
+        "default": true,
+        "invisible": true
     },
     "graph_output": {
         "type": "bool",
         "title": "榜单输出关系图",
         "description": "开启后「今日身份榜单 XX」默认发送关系图图片（力导向布局，多对多）；关闭则保持纯文字榜单。也可以用「今日身份榜单 文字 XX」强制看文字版。",
-        "default": true
+        "default": true,
+        "invisible": true
     },
     "graph_show_avatar": {
         "type": "bool",
         "title": "关系图显示头像",
         "description": "关系图节点是否下载并显示群友头像。关闭后节点显示为带名字首字的浅色圆圈（头像下载失败时也会自动回退成这样）。",
-        "default": true
+        "default": true,
+        "invisible": true
     },
     "graph_max_nodes": {
         "type": "int",
         "title": "关系图最多节点数",
-        "description": "关系图最多展示多少个群友。超过时优先展示连接数较多的节点，并在图片后提示省略人数。",
-        "default": 40,
+        "description": "关系图最多展示多少个节点。设为 0 表示不限制；超出正数上限时优先展示连接数较多的节点，并提示省略人数。",
+        "default": 200,
         "slider": {
-            "min": 5,
-            "max": 200,
-            "step": 1
-        }
+            "min": 0,
+            "max": 1000,
+            "step": 10
+        },
+        "invisible": true
+    },
+    "qq_official_collect_mentions": {
+        "type": "bool",
+        "title": "记录被 @ 的成员",
+        "description": "QQ 官方机器人除了记录发言者，是否连消息里被 @ 的成员一并记录进成员池。建议开启。",
+        "default": true,
+        "invisible": true
+    },
+    "qq_official_markdown": {
+        "type": "bool",
+        "title": "QQ官方使用 Markdown 回复",
+        "description": "开启后可正常 @ 群友并内嵌头像。若机器人未开通 markdown 权限导致显示异常，可关闭改用纯文本。",
+        "default": true,
+        "invisible": true
+    },
+    "qq_official_appid": {
+        "type": "string",
+        "title": "QQ官方 AppID（可选）",
+        "description": "通常能自动从平台适配器读取。若官机头像显示不出来，可在这里手动填写机器人 AppID。",
+        "default": "",
+        "invisible": true
     },
     "profile_retention_days": {
         "type": "int",
@@ -114,7 +357,8 @@
             "min": 1,
             "max": 365,
             "step": 1
-        }
+        },
+        "invisible": true
     },
     "max_members_per_group": {
         "type": "int",
@@ -125,24 +369,14 @@
             "min": 20,
             "max": 5000,
             "step": 10
-        }
+        },
+        "invisible": true
     },
-    "qq_official_collect_mentions": {
-        "type": "bool",
-        "title": "记录被 @ 的成员",
-        "description": "QQ 官方机器人除了记录发言者，是否连消息里被 @ 的成员一并记录进成员池。建议开启。",
-        "default": true
-    },
-    "qq_official_markdown": {
-        "type": "bool",
-        "title": "QQ官方使用 Markdown 回复",
-        "description": "开启后可正常 @ 群友并内嵌头像。若机器人未开通 markdown 权限导致显示异常，可关闭改用纯文本。",
-        "default": true
-    },
-    "qq_official_appid": {
-        "type": "string",
-        "title": "QQ官方 AppID（可选）",
-        "description": "通常能自动从平台适配器读取。若官机头像显示不出来，可在这里手动填写机器人 AppID。",
-        "default": ""
+    "_config_version": {
+        "type": "int",
+        "title": "配置结构版本",
+        "description": "内部迁移标记，请勿修改。",
+        "default": 1,
+        "invisible": true
     }
 }

@@ -158,16 +158,25 @@ class RecordStore:
             (platform, group_id, _today()),
         ).fetchall()
 
+    def subjects_used_today(
+        self, group_id: str, platform: str, kind: str | None = None
+    ) -> set[str]:
+        """返回今天已经被抽中的 subject_id；kind 为空时统计所有身份。"""
+        sql = (
+            "SELECT subject_id FROM draw_records "
+            "WHERE platform=? AND group_id=? AND draw_date=?"
+        )
+        params: list[Any] = [platform, group_id, _today()]
+        if kind is not None:
+            sql += " AND kind=?"
+            params.append(kind)
+        rows = self.cursor.execute(sql, params).fetchall()
+        return {str(row["subject_id"]) for row in rows}
+
     def subject_used_today(
         self, group_id: str, platform: str, kind: str
     ) -> set[str]:
-        rows = self.cursor.execute(
-            "SELECT subject_id FROM draw_records "
-            "WHERE platform=? AND group_id=? AND kind=? "
-            "AND draw_date=?",
-            (platform, group_id, kind, _today()),
-        ).fetchall()
-        return {str(row["subject_id"]) for row in rows}
+        return self.subjects_used_today(group_id, platform, kind)
 
     def latest_known_name(
         self, group_id: str, platform: str, user_id: str

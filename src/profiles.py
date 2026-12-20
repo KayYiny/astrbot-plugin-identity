@@ -20,6 +20,7 @@ from urllib.parse import quote
 
 from astrbot.api import logger
 
+from .config import get_config_value
 from .store import load_json, save_json
 
 QQ_OFFICIAL_PLATFORMS = frozenset({"qq_official", "qq_official_webhook"})
@@ -160,7 +161,7 @@ def _appid_from_event(event) -> str:
 def resolve_appid(plugin, event) -> str:
     """QQ 官方头像地址需要 appid；优先读配置覆盖，其次从平台适配器里挖。"""
     if plugin is not None:
-        override = str(plugin.config.get("qq_official_appid", "") or "").strip()
+        override = str(get_config_value(plugin.config, "qq_official_appid", "", "qq_official") or "").strip()
         if override:
             return override
     return _appid_from_event(event)
