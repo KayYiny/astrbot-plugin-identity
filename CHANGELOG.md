@@ -1,5 +1,34 @@
 # 更新日志
 
+## v2.5.0 (2026-12-20)
+
+### 安全与数据隔离
+
+- 修复 `重置记录` 误删所有群/平台今日记录的问题；现在只重置当前平台当前群
+- 所有抽取查询增加 `platform` 作用域，避免不同平台同名群/用户 ID 串数据
+- SQLite 新增 `draw_date` 与平台化索引，今日查询不再对 `date(created_at)` 做全表函数扫描
+- 旧版无 `platform` 的 v1.x 记录自动迁移为 `aiocqhttp`
+- 移除启动时按身份列表物理删除历史记录的逻辑，改名或临时删除身份不再丢历史
+
+### QQ 官方机器人兼容
+
+- 优先读取 AstrBot `sender_avatar` / `get_sender_group_nickname()` / `get_user_info()`，旧 SDK 字段仅作 fallback
+- 同一消息不再重复累计成员活跃/seen 数据
+- Markdown 图片 URL 统一百分号编码，头像下载增加像素上限保护
+
+### 功能与体验
+
+- 新增 `at_requester_default`，可独立控制是否 @ 发起者
+- 新增 `graph_max_nodes`，关系图超限时提示省略人数
+- `today_user_records` 在每日次数大于 1 时展示最新抽取结果
+- `重置记录` 文案明确只影响当前群
+
+### 工程化
+
+- metadata 补充 `display_name`、平台声明和 AstrBot 版本范围
+- 新增 14 个单元测试与 GitHub Actions（Python 3.11 / 3.13）
+- 使用 `MessageChain.use_markdown()` / `use_t2i()` 公开 setter，并保留旧版 fallback
+
 ## v2.4.0 (2026-12-19)
 
 ### 优化

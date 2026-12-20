@@ -9,7 +9,7 @@ from astrbot.api import logger
 
 # 沿用旧版目录名，保证升级后抽取记录不丢。
 PLUGIN_DATA_DIR_NAME = "随机抽身份"
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 
 
 def _plugin_data_root() -> str:

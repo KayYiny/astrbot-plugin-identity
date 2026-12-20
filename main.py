@@ -1,7 +1,7 @@
-"""随机抽身份插件 v2.4.0
+"""随机抽身份插件 v2.5.0
 
 最大的变化是**支持 QQ 官方机器人**（``qq_official`` / ``qq_official_webhook``）：
-官方协议没有「获取群成员列表」接口，本插件改为在群里被动累积成员资料
+当前 QQ 官方适配器没有「获取群成员列表」接口，本插件改为在群里被动累积成员资料
 （群名片、昵称、头像），把这份缓存当成成员池来抽取，因此官机也能正确
 显示被抽中群友的名字。
 
@@ -27,9 +27,10 @@ from .src.profiles import (
     PROFILE_FILE_NAME,
     ProfileCache,
     is_qq_official,
+    platform_name,
     resolve_appid,
 )
-from .src.render import batch_result, draw_result, text_result
+from .src.render import batch_result, draw_result, set_result_flags, text_result
 from .src.store import SCHEMA_VERSION, get_data_dir, migrate_legacy_data
 
 try:  # 渲染模块不可用时插件照常加载，榜单回退文字版
@@ -38,7 +39,7 @@ except Exception as _graph_import_error:  # pragma: no cover - 仅在模块损�
     render_relation_graph = None
     logger.warning(f"关系图模块加载失败，榜单将使用文字版: {_graph_import_error}")
 
-PLUGIN_VERSION = "v2.4.0"
+PLUGIN_VERSION = "v2.5.0"
 
 # 关系图里同一种身份固定同一种颜色；身份多于颜色数时按顺序循环。
 GRAPH_COLORS = (
@@ -105,10 +106,6 @@ class RandomIdentityPlugin(Star):
         )
         self._last_prune = time.time()
 
-        removed = self.store.prune_kinds(self._identities())
-        if removed:
-            logger.info(f"已清理 {removed} 条已删除身份的遗留抽取记录")
-
         groups, users = self.profiles.group_stats()
         logger.info(
             f"随机抽身份插件已加载 {PLUGIN_VERSION} "
@@ -141,6 +138,12 @@ class RandomIdentityPlugin(Star):
     def _daily_limit(self) -> int:
         return max(1, self._int_config("daily_limit", 1))
 
+    def _graph_max_nodes(self) -> int:
+        return max(5, min(200, self._int_config("graph_max_nodes", 40)))
+
+    def _at_requester_default(self) -> bool:
+        return bool(self.config.get("at_requester_default", True))
+
     def _unique_subject(self) -> bool:
         return bool(self.config.get("subject_unique_per_day", False))
 
@@ -148,6 +151,12 @@ class RandomIdentityPlugin(Star):
         if bool(self.config.get("keyword_trigger_enabled", True)):
             return True
         return bool(getattr(event, "is_at_or_wake_command", False))
+
+    @staticmethod
+    def _scope(event: AstrMessageEvent) -> tuple[str, str]:
+        """返回当前记录作用域：群 ID + 平台适配器名称。"""
+        platform = platform_name(event) or str(event.get_platform_id() or "").strip()
+        return str(event.get_group_id() or ""), platform
 
     def _excluded_ids(self, *extra: str) -> set[str]:
         excluded = {
@@ -171,6 +180,7 @@ class RandomIdentityPlugin(Star):
             return
         try:
             changed = self.profiles.observe(event, appid=resolve_appid(self, event))
+            event.set_extra("_identity_profiles_observed", True)
             if changed:
                 self.profiles.save()
             if time.time() - self._last_prune > 3600:
@@ -189,8 +199,10 @@ class RandomIdentityPlugin(Star):
         return " ".join(text.split())
 
     def _resolve_name(self, event: AstrMessageEvent, user_id: str, fallback: str = "") -> str:
-        group_id = str(event.get_group_id() or "")
-        fallback = fallback or self.store.latest_known_name(group_id, str(user_id))
+        group_id, platform = self._scope(event)
+        fallback = fallback or self.store.latest_known_name(
+            group_id, platform, str(user_id)
+        )
         return self.profiles.display_name(event, user_id, fallback=fallback)
 
     def _empty_pool_hint(self, event: AstrMessageEvent, user_id: str = "") -> str:
@@ -202,7 +214,7 @@ class RandomIdentityPlugin(Star):
         if not users:
             return (
                 "本群还没有记录到任何成员。\n"
-                "QQ 官方机器人没有群成员列表接口，插件只能记录「平台推送给机器人的消息」。\n"
+                "当前 QQ 官方适配器没有群成员列表接口，插件只能记录「平台推送给机器人的消息」。\n"
                 + MESSAGE_SCOPE_HINT
             )
 
@@ -228,16 +240,18 @@ class RandomIdentityPlugin(Star):
 
     async def _candidates(self, event: AstrMessageEvent, user_id: str, kind: str) -> list[dict]:
         """构造本次抽取的候选池。"""
-        group_id = str(event.get_group_id() or "")
+        group_id, platform = self._scope(event)
         bot_id = str(event.get_self_id() or "")
 
         # 抽的人自己也进池子（下一次就可能被别人抽到）
-        self.profiles.observe(event, appid=resolve_appid(self, event))
+        if not event.get_extra("_identity_profiles_observed", False):
+            self.profiles.observe(event, appid=resolve_appid(self, event))
+            event.set_extra("_identity_profiles_observed", True)
 
         roster = await fetch_roster(event)
         pool = build_pool(self.profiles, event, roster, self._excluded_ids(user_id, bot_id))
         if self._unique_subject():
-            used = self.store.subject_used_today(group_id, kind)
+            used = self.store.subject_used_today(group_id, platform, kind)
             filtered = [item for item in pool if item["user_id"] not in used]
             if filtered:
                 pool = filtered
@@ -252,7 +266,7 @@ class RandomIdentityPlugin(Star):
             yield text_result(event, "该功能仅在群聊中可用哦~")
             return
 
-        group_id = str(event.get_group_id() or "")
+        group_id, platform = self._scope(event)
         user_id = str(event.get_sender_id() or "")
         if not group_id:
             yield text_result(event, "无法获取群组信息")
@@ -260,8 +274,8 @@ class RandomIdentityPlugin(Star):
 
         limit = self._daily_limit()
         sender_name = self._resolve_name(event, user_id)
-        if self.store.count_today(group_id, user_id, kind) >= limit:
-            record = self.store.today_record(group_id, user_id, kind)
+        if self.store.count_today(group_id, platform, user_id, kind) >= limit:
+            record = self.store.today_record(group_id, platform, user_id, kind)
             name = (
                 self._resolve_name(event, str(record["subject_id"]), str(record["subject_name"]))
                 if record
@@ -283,6 +297,7 @@ class RandomIdentityPlugin(Star):
             return
 
         subject_id = str(target["user_id"])
+        await self.profiles.refresh_user(event, subject_id)
         subject_name = self._resolve_name(event, subject_id, target.get("name") or "")
         avatar_url = self.profiles.avatar_url(self, event, subject_id)
 
@@ -293,14 +308,16 @@ class RandomIdentityPlugin(Star):
             subject_name=subject_name,
             with_at=with_at,
             kind=kind,
-            platform=str(event.get_platform_name() or ""),
+            platform=platform,
             user_name=sender_name,
         )
         logger.info(
             f"用户 {user_id} 在群 {group_id} 抽取了 {kind}: {subject_name}({subject_id})"
         )
 
-        remaining = max(0, limit - self.store.count_today(group_id, user_id, kind))
+        remaining = max(
+            0, limit - self.store.count_today(group_id, platform, user_id, kind)
+        )
         suffix = f"今日还可抽取 {remaining} 次" if limit > 1 else ""
 
         yield draw_result(
@@ -312,6 +329,7 @@ class RandomIdentityPlugin(Star):
             subject_name=subject_name,
             avatar_url=avatar_url,
             with_at=with_at,
+            with_at_requester=self._at_requester_default(),
             suffix=suffix,
             sender_name=sender_name,
         )
@@ -348,7 +366,7 @@ class RandomIdentityPlugin(Star):
             yield text_result(event, "该功能仅在群聊中可用哦~")
             return
 
-        group_id = str(event.get_group_id() or "")
+        group_id, platform = self._scope(event)
         user_id = str(event.get_sender_id() or "")
         if not group_id:
             yield text_result(event, "无法获取群组信息")
@@ -361,11 +379,11 @@ class RandomIdentityPlugin(Star):
 
         limit = self._daily_limit()
         sender_name = self._resolve_name(event, user_id)
-        drawn = self.store.today_user_records(group_id, user_id)
+        drawn = self.store.today_user_records(group_id, platform, user_id)
         drawn_kinds = {
             kind
             for kind in identities
-            if self.store.count_today(group_id, user_id, kind) >= limit
+            if self.store.count_today(group_id, platform, user_id, kind) >= limit
         }
         to_draw = [kind for kind in identities if kind not in drawn_kinds]
 
@@ -391,7 +409,7 @@ class RandomIdentityPlugin(Star):
         for kind in to_draw:
             candidates = pool
             if self._unique_subject():
-                used = self.store.subject_used_today(group_id, kind)
+                used = self.store.subject_used_today(group_id, platform, kind)
                 filtered = [item for item in candidates if item["user_id"] not in used]
                 if filtered:
                     candidates = filtered
@@ -403,6 +421,7 @@ class RandomIdentityPlugin(Star):
             if target is None:
                 continue
             subject_id = str(target["user_id"])
+            await self.profiles.refresh_user(event, subject_id)
             subject_name = self._resolve_name(event, subject_id, target.get("name") or "")
             self.store.add(
                 group_id=group_id,
@@ -411,7 +430,7 @@ class RandomIdentityPlugin(Star):
                 subject_name=subject_name,
                 with_at=False,
                 kind=kind,
-                platform=str(event.get_platform_name() or ""),
+                platform=platform,
                 user_name=sender_name,
             )
             rows.append(
@@ -427,7 +446,13 @@ class RandomIdentityPlugin(Star):
             return
 
         yield batch_result(
-            self, event, user_id=user_id, rows=rows, previous=previous, sender_name=sender_name
+            self,
+            event,
+            user_id=user_id,
+            rows=rows,
+            previous=previous,
+            with_at_requester=self._at_requester_default(),
+            sender_name=sender_name,
         )
         event.stop_event()
 
@@ -439,7 +464,7 @@ class RandomIdentityPlugin(Star):
             yield text_result(event, "此功能仅在群聊中可用哦~")
             return
 
-        group_id = str(event.get_group_id() or "")
+        group_id, platform = self._scope(event)
         user_id = str(event.get_sender_id() or "")
         if not group_id:
             yield text_result(event, "无法获取群组信息")
@@ -450,7 +475,7 @@ class RandomIdentityPlugin(Star):
             yield text_result(event, "暂无配置身份。")
             return
 
-        drawn = self.store.today_user_records(group_id, user_id)
+        drawn = self.store.today_user_records(group_id, platform, user_id)
         sender_name = self._resolve_name(event, user_id)
         lines = ["你今天的身份状态："]
         for kind in identities:
@@ -499,7 +524,8 @@ class RandomIdentityPlugin(Star):
         ``target`` 非空时保持 v2.1.0 的单身份输出逐字符不变；为空时按身份
         分组输出，每个身份一个小节。
         """
-        names = self.store.names_in_group(str(event.get_group_id() or ""))
+        group_id, platform = self._scope(event)
+        names = self.store.names_in_group(group_id, platform)
         if target:
             return "\n".join(self._leaderboard_section(event, rows, target, names))
 
@@ -518,7 +544,8 @@ class RandomIdentityPlugin(Star):
         颜色与标签按每条记录自己的 ``kind`` 取，多身份时一种身份一种颜色；
         箭头从被抽中者指向发起者，读作「X 是 Y 的{身份}」。
         """
-        names = self.store.names_in_group(str(event.get_group_id() or ""))
+        group_id, platform = self._scope(event)
+        names = self.store.names_in_group(group_id, platform)
         nodes: list[dict] = []
         seen: set[str] = set()
         edges: list[dict] = []
@@ -579,9 +606,11 @@ class RandomIdentityPlugin(Star):
 
             image = Comp.Image.fromFileSystem(path)
             result = event.chain_result([image])
-            result.use_t2i_ = False
-            if is_qq_official(event):
-                result.use_markdown_ = False
+            set_result_flags(
+                result,
+                use_t2i=False,
+                use_markdown=False if is_qq_official(event) else None,
+            )
 
             sender = getattr(event, "send", None)
             if not callable(sender):
@@ -617,8 +646,8 @@ class RandomIdentityPlugin(Star):
             force_text = True
             target = rest
 
-        group_id = str(event.get_group_id() or "")
-        if not group_id:
+        group_id, platform = self._scope(event)
+        if not group_id or not platform:
             yield text_result(event, "无法获取群组信息")
             return
         if target and identities and target not in identities:
@@ -627,9 +656,9 @@ class RandomIdentityPlugin(Star):
 
         all_identities = not target
         if all_identities:
-            rows = self.store.today_group_all_records(group_id)
+            rows = self.store.today_group_all_records(group_id, platform)
         else:
-            rows = self.store.today_group_records(group_id, target)
+            rows = self.store.today_group_records(group_id, platform, target)
 
         if not rows:
             if all_identities:
@@ -653,6 +682,7 @@ class RandomIdentityPlugin(Star):
 
         nodes, edges = self._relation_graph_payload(event, rows)
         title = "今日身份关系图" if all_identities else f"今日{target}关系图"
+        graph_max_nodes = self._graph_max_nodes()
         try:
             png = await asyncio.to_thread(
                 render_relation_graph,
@@ -660,6 +690,7 @@ class RandomIdentityPlugin(Star):
                 nodes=nodes,
                 edges=edges,
                 show_avatar=bool(self.config.get("graph_show_avatar", True)),
+                max_nodes=graph_max_nodes,
             )
         except Exception as exc:
             logger.warning(f"关系图渲染异常，回退文字版: {exc}")
@@ -670,13 +701,23 @@ class RandomIdentityPlugin(Star):
             yield text_result(event, f"{text_body}\n\n{hint}" if hint else text_body)
             return
 
+        notices = []
+        if len(nodes) > graph_max_nodes:
+            notices.append(
+                f"关系图最多展示 {graph_max_nodes} 个节点，本图省略了 "
+                f"{len(nodes) - graph_max_nodes} 人；文字版仍包含完整记录。"
+            )
+        if hint:
+            notices.append(hint)
+        notice = "\n\n".join(notices)
+
         if await self._send_graph_image(event, png):
-            if hint:
+            if notice:
                 # 图片必须单独成条（官机链里出现 Image 会丢 markdown），提示另发一条。
-                yield text_result(event, hint)
+                yield text_result(event, notice)
             return
 
-        yield text_result(event, f"{text_body}\n\n{hint}" if hint else text_body)
+        yield text_result(event, f"{text_body}\n\n{notice}" if notice else text_body)
 
     # ---------- 成员池诊断（官机取名排障用） ----------
 
@@ -687,7 +728,7 @@ class RandomIdentityPlugin(Star):
             yield text_result(event, "此功能仅在群聊中可用哦~")
             return
 
-        platform = str(event.get_platform_name() or "")
+        platform = platform_name(event)
         total, samples = pool_snapshot(self.profiles, event)
         group_name = self.profiles.group_name(event) or "（未获取到群名）"
 
@@ -738,8 +779,14 @@ class RandomIdentityPlugin(Star):
     @filter.permission_type(filter.PermissionType.ADMIN)
     @filter.command("重置记录", alias={"重置今日记录"})
     async def reset_records(self, event: AstrMessageEvent):
-        deleted = self.store.reset_today()
-        yield text_result(event, f"今日抽取记录已重置！（清理 {deleted} 条）")
+        group_id, platform = self._scope(event)
+        if not group_id or not platform:
+            yield text_result(event, "无法确定当前群聊/平台，未执行重置。")
+            return
+        deleted = self.store.reset_today(group_id, platform)
+        yield text_result(
+            event, f"本群今日抽取记录已重置！（清理 {deleted} 条，不影响其他群）"
+        )
 
     @filter.command("今日身份帮助", alias={"身份帮助"})
     async def show_help(self, event: AstrMessageEvent):
@@ -747,11 +794,11 @@ class RandomIdentityPlugin(Star):
         active_days = self._active_days()
         active_ratio = self._active_ratio()
         excluded_count = len(self.config.get("excluded_users", []) or [])
-        platform = str(event.get_platform_name() or "")
+        platform = platform_name(event)
 
         identity_cmds = "\n".join(
-            f"    • 今日{name} / 抽{name} - 抽取{name}（不带 @）\n"
-            f"    • 今日{name}@ / 抽{name}@ - 抽取{name}并 @ 对方"
+            f"    • 今日{name} / 抽{name} - 抽取{name}（默认不 @ 被抽中者）\n"
+            f"    • 今日{name}@ / 抽{name}@ - 抽取{name}并 @ 被抽中者"
             for name in identities
         )
         active_text = (
@@ -773,24 +820,27 @@ class RandomIdentityPlugin(Star):
     • 今日身份榜单 文字 / 文字 XX - 强制用文字版查看
     • 成员池 - 管理员查看本群已记录的成员资料
     • 重置成员池 - 管理员清空本群成员资料缓存
-    • 重置记录 - 管理员重置今日记录
+    • 重置记录 - 管理员重置当前群今日记录（不影响其他群）
 
 📝 使用说明：
     • 每人每天每个身份最多抽取 {self._daily_limit()} 次
     • 结果会附带被抽中成员的头像
     • 自动排除 Bot、发起者本人以及配置中指定的排除用户
+    • 是否 @ 发起者由「默认 @ 发起者」配置控制，与是否 @ 被抽中者相互独立
 
 ⚙️ 当前配置：
     • 身份列表：{'、'.join(identities) if identities else '（空）'}
     • 活跃抽取：{active_text}
     • 排除用户：{excluded_count} 个
+    • 关系图节点上限：{self._graph_max_nodes()} 个
+    • 默认 @ 发起者：{'开启' if self._at_requester_default() else '关闭'}
     • 当前平台：{platform}"""
 
         if is_qq_official(event):
             help_text += f"""
 
 💡 QQ 官方机器人说明：
-    • 官方协议没有「获取群成员列表」接口，插件只能被动记录发过言的群友
+    • 当前官方适配器没有「获取群成员列表」接口，插件只能被动记录发过言的群友
     • 默认档位下机器人只收到「@机器人」的消息，别的群友说话它收不到
     • {MESSAGE_SCOPE_HINT}
     • 用「成员池」指令可以查看目前收集到的成员"""

@@ -1,6 +1,6 @@
 """跨平台成员资料缓存 —— QQ 官方机器人取名的核心。
 
-QQ 官方机器人（``qq_official`` / ``qq_official_webhook``）没有「获取群成员列表」
+当前 QQ 官方适配器（``qq_official`` / ``qq_official_webhook``）没有「获取群成员列表」
 的开放接口，``get_group_member_list`` 这类 OneBot 动作在官方协议上不存在。因此
 本模块改为**被动累积**：
 
@@ -54,7 +54,7 @@ def is_discord(event) -> bool:
 
 
 def needs_profile_cache(event) -> bool:
-    """官方机器人 / Discord 没有成员列表接口，必须靠缓存兜底。"""
+    """官方机器人 / Discord 当前没有可用成员列表接口，必须靠缓存兜底。"""
     return is_qq_official(event) or is_discord(event)
 
 
@@ -150,7 +150,7 @@ def _appid_from_event(event) -> str:
         if appid:
             return appid
         config = getattr(holder, "config", None)
-        if isinstance(config, dict):
+        if config is not None and hasattr(config, "get"):
             appid = str(config.get("appid", "") or "").strip()
             if appid:
                 return appid
@@ -305,7 +305,12 @@ class ProfileCache:
             return
         ordered = sorted(
             users.items(),
-            key=lambda item: int(item[1].get("last_active") or item[1].get("seen") or 0),
+            key=lambda item: int(
+                item[1].get("last_active")
+                or item[1].get("updated_at")
+                or item[1].get("first_seen")
+                or 0
+            ),
         )
         for user_id, _ in ordered[:overflow]:
             users.pop(user_id, None)
@@ -325,8 +330,16 @@ class ProfileCache:
         if author and not is_bot:
             sender_id = str(event.get_sender_id() or _value(author, "member_openid") or "")
             sender = getattr(getattr(event, "message_obj", None), "sender", None)
+            group_nickname = ""
+            get_group_nickname = getattr(event, "get_sender_group_nickname", None)
+            if callable(get_group_nickname):
+                try:
+                    group_nickname = get_group_nickname() or ""
+                except Exception:
+                    group_nickname = ""
             card = (
-                _value(author, "member_nickname")
+                group_nickname
+                or _value(author, "member_nickname")
                 or _value(author, "card")
                 or _value(author, "group_card")
                 or _value(sender, "card")
@@ -339,7 +352,8 @@ class ProfileCache:
                 or event.get_sender_name()
             )
             avatar = (
-                _value(author, "avatar")
+                event.get_extra("sender_avatar", "")
+                or _value(author, "avatar")
                 or _value(author, "avatar_url")
                 or getattr(sender, "avatar", None)
             )
@@ -399,6 +413,34 @@ class ProfileCache:
 
     # ---------- 取名 / 头像 ----------
 
+    async def refresh_user(self, event, user_id: str) -> bool:
+        """优先使用 AstrBot 提供的按需用户资料接口刷新昵称/头像。"""
+        user_id = str(user_id or "").strip()
+        if not user_id or not is_qq_official(event):
+            return False
+        existing = self.get(event, user_id)
+        if valid_name(existing.get("card"), user_id) and _asset_url(existing.get("avatar")):
+            return False
+        lookup = getattr(event, "get_user_info", None)
+        if not callable(lookup):
+            return False
+        try:
+            profile = await lookup(user_id)
+        except Exception as exc:
+            logger.debug(f"刷新 QQ 用户资料失败: user={user_id} error={exc}")
+            return False
+        if not isinstance(profile, dict):
+            return False
+        return self._remember(
+            event,
+            user_id,
+            name=profile.get("username") or profile.get("nickname"),
+            card=profile.get("member_nickname") or profile.get("group_nickname"),
+            avatar=profile.get("avatar") or profile.get("avatar_url"),
+            appid=profile.get("appid") or _appid_from_event(event),
+            touch=False,
+        )
+
     def display_name(self, event, user_id: str, fallback: str = "") -> str:
         user_id = str(user_id or "")
         profile = self.get(event, user_id)
@@ -424,6 +466,8 @@ class ProfileCache:
 
         profile = self.get(event, user_id)
         cached = str(profile.get("avatar", "") or "").strip()
+        if user_id == str(event.get_sender_id() or ""):
+            cached = str(event.get_extra("sender_avatar", "") or cached).strip()
         if cached.startswith(("https://", "http://")):
             return cached
 

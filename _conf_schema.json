@@ -23,19 +23,34 @@
         "type": "int",
         "title": "活跃天数",
         "description": "多少天内有发言算活跃群友。设为 0 表示关闭活跃权重（纯随机）。",
-        "default": 7
+        "default": 7,
+        "slider": {
+            "min": 0,
+            "max": 365,
+            "step": 1
+        }
     },
     "active_ratio": {
         "type": "int",
         "title": "活跃优先概率(%)",
         "description": "开启活跃天数后，多大比例的概率优先从活跃群友中抽取。100 表示完全只抽活跃群友。",
-        "default": 90
+        "default": 90,
+        "slider": {
+            "min": 0,
+            "max": 100,
+            "step": 1
+        }
     },
     "daily_limit": {
         "type": "int",
         "title": "每个身份每日可抽次数",
         "description": "每个用户每天对每个身份最多抽取几次。默认 1。",
-        "default": 1
+        "default": 1,
+        "slider": {
+            "min": 1,
+            "max": 100,
+            "step": 1
+        }
     },
     "subject_unique_per_day": {
         "type": "bool",
@@ -48,6 +63,12 @@
         "title": "默认 @ 被抽中者",
         "description": "开启后「今日{身份}」默认就会 @ 对方；关闭时需要在指令末尾加 @ 才会 @ 人。",
         "default": false
+    },
+    "at_requester_default": {
+        "type": "bool",
+        "title": "默认 @ 发起者",
+        "description": "开启后抽取结果会 @ 发起抽取的群友；关闭后只显示发起者昵称。该选项与「@ 被抽中者」相互独立。",
+        "default": true
     },
     "keyword_trigger_enabled": {
         "type": "bool",
@@ -73,17 +94,38 @@
         "description": "关系图节点是否下载并显示群友头像。关闭后节点显示为带名字首字的浅色圆圈（头像下载失败时也会自动回退成这样）。",
         "default": true
     },
+    "graph_max_nodes": {
+        "type": "int",
+        "title": "关系图最多节点数",
+        "description": "关系图最多展示多少个群友。超过时优先展示连接数较多的节点，并在图片后提示省略人数。",
+        "default": 40,
+        "slider": {
+            "min": 5,
+            "max": 200,
+            "step": 1
+        }
+    },
     "profile_retention_days": {
         "type": "int",
         "title": "成员资料保留天数",
         "description": "多久没有发言的群友会从成员池中清理掉。QQ 官方机器人靠这份资料取名，建议 30~90 天。",
-        "default": 60
+        "default": 60,
+        "slider": {
+            "min": 1,
+            "max": 365,
+            "step": 1
+        }
     },
     "max_members_per_group": {
         "type": "int",
         "title": "每群最多记录成员数",
         "description": "成员资料缓存的容量上限，超出后按最近活跃时间淘汰。",
-        "default": 500
+        "default": 500,
+        "slider": {
+            "min": 20,
+            "max": 5000,
+            "step": 10
+        }
     },
     "qq_official_collect_mentions": {
         "type": "bool",

@@ -489,6 +489,8 @@ def _fetch_avatar(url: str, size: int):
         with urllib.request.urlopen(request, timeout=AVATAR_TIMEOUT) as response:
             raw = response.read(AVATAR_MAX_BYTES)
         image = Image.open(io.BytesIO(raw))
+        if image.width * image.height > 25_000_000:
+            return None
         image = image.convert("RGB").resize((size, size), Image.LANCZOS)
         mask = Image.new("L", (size, size), 0)
         ImageDraw.Draw(mask).ellipse((0, 0, size - 1, size - 1), fill=255)

@@ -1,13 +1,20 @@
 """抽取记录的 SQLite 持久化。
 
-表结构与旧版（v1.x）兼容：沿用 ``draw_records`` 表与外键含义，
-只新增 ``platform`` 列，升级时用 ALTER TABLE 补齐，老库可直接复用。
+表结构与旧版（v1.x）兼容：沿用 ``draw_records`` 表与外键含义，升级时补齐
+``platform``、``user_name``、``draw_date`` 列。所有查询都按 ``platform`` 和
+``group_id`` 隔离，避免不同平台/适配器实例的同名 ID 串数据。
 """
 
 import sqlite3
+from datetime import datetime
 from typing import Any
 
 from astrbot.api import logger
+
+
+def _today() -> str:
+    """返回本机时区的日期，和 SQLite 的 localtime 语义保持一致。"""
+    return datetime.now().date().isoformat()
 
 
 class RecordStore:
@@ -35,7 +42,10 @@ class RecordStore:
                 subject_name TEXT NOT NULL,
                 with_at INTEGER NOT NULL DEFAULT 0,
                 kind TEXT NOT NULL DEFAULT '',
-                created_at TEXT NOT NULL DEFAULT (datetime('now','localtime'))
+                created_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),
+                platform TEXT NOT NULL DEFAULT '',
+                user_name TEXT NOT NULL DEFAULT '',
+                draw_date TEXT NOT NULL DEFAULT ''
             )
             """
         )
@@ -49,13 +59,30 @@ class RecordStore:
         )
         self._add_column_if_missing("draw_records", "platform", "TEXT NOT NULL DEFAULT ''")
         self._add_column_if_missing("draw_records", "user_name", "TEXT NOT NULL DEFAULT ''")
+        self._add_column_if_missing("draw_records", "draw_date", "TEXT NOT NULL DEFAULT ''")
+
+        # v1.x 只有 OneBot/QQ 适配器，空 platform 的老记录统一归档到 aiocqhttp。
         self.conn.execute(
-            "CREATE INDEX IF NOT EXISTS idx_records_lookup "
-            "ON draw_records(group_id, user_id, kind, created_at)"
+            "UPDATE draw_records SET platform='aiocqhttp' "
+            "WHERE platform IS NULL OR platform=''"
         )
         self.conn.execute(
-            "CREATE INDEX IF NOT EXISTS idx_records_group_kind "
-            "ON draw_records(group_id, kind, created_at)"
+            "UPDATE draw_records SET draw_date=date(created_at) "
+            "WHERE draw_date IS NULL OR draw_date=''"
+        )
+
+        # 新索引包含 platform/draw_date，让“今天”查询不再对 date(created_at) 做全表函数扫描。
+        self.conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_records_scope_lookup "
+            "ON draw_records(platform, group_id, user_id, kind, draw_date)"
+        )
+        self.conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_records_scope_group_kind "
+            "ON draw_records(platform, group_id, kind, draw_date)"
+        )
+        self.conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_records_scope_group_date "
+            "ON draw_records(platform, group_id, draw_date)"
         )
         self.conn.commit()
 
@@ -74,82 +101,93 @@ class RecordStore:
 
     # ---------- 查询 ----------
 
-    def count_today(self, group_id: str, user_id: str, kind: str) -> int:
+    def count_today(
+        self, group_id: str, platform: str, user_id: str, kind: str
+    ) -> int:
         row = self.cursor.execute(
             "SELECT COUNT(*) FROM draw_records "
-            "WHERE group_id=? AND user_id=? AND kind=? "
-            "AND date(created_at)=date('now','localtime')",
-            (group_id, user_id, kind),
+            "WHERE platform=? AND group_id=? AND user_id=? AND kind=? "
+            "AND draw_date=?",
+            (platform, group_id, user_id, kind, _today()),
         ).fetchone()
         return int(row[0]) if row else 0
 
-    def today_record(self, group_id: str, user_id: str, kind: str) -> sqlite3.Row | None:
+    def today_record(
+        self, group_id: str, platform: str, user_id: str, kind: str
+    ) -> sqlite3.Row | None:
         return self.cursor.execute(
             "SELECT * FROM draw_records "
-            "WHERE group_id=? AND user_id=? AND kind=? "
-            "AND date(created_at)=date('now','localtime') "
-            "ORDER BY id DESC LIMIT 1",
-            (group_id, user_id, kind),
+            "WHERE platform=? AND group_id=? AND user_id=? AND kind=? "
+            "AND draw_date=? ORDER BY id DESC LIMIT 1",
+            (platform, group_id, user_id, kind, _today()),
         ).fetchone()
 
-    def today_user_records(self, group_id: str, user_id: str) -> dict[str, sqlite3.Row]:
+    def today_user_records(
+        self, group_id: str, platform: str, user_id: str
+    ) -> dict[str, sqlite3.Row]:
         rows = self.cursor.execute(
             "SELECT * FROM draw_records "
-            "WHERE group_id=? AND user_id=? "
-            "AND date(created_at)=date('now','localtime') "
-            "ORDER BY id ASC",
-            (group_id, user_id),
+            "WHERE platform=? AND group_id=? AND user_id=? "
+            "AND draw_date=? ORDER BY id DESC",
+            (platform, group_id, user_id, _today()),
         ).fetchall()
         records: dict[str, sqlite3.Row] = {}
         for row in rows:
-            records.setdefault(row["kind"], row)
+            # 每个身份保留最新一条，避免 daily_limit > 1 时显示第一次抽取结果。
+            records[row["kind"]] = row
         return records
 
-    def today_group_records(self, group_id: str, kind: str) -> list[sqlite3.Row]:
+    def today_group_records(
+        self, group_id: str, platform: str, kind: str
+    ) -> list[sqlite3.Row]:
         return self.cursor.execute(
             "SELECT * FROM draw_records "
-            "WHERE group_id=? AND kind=? "
-            "AND date(created_at)=date('now','localtime') "
-            "ORDER BY id ASC",
-            (group_id, kind),
+            "WHERE platform=? AND group_id=? AND kind=? "
+            "AND draw_date=? ORDER BY id ASC",
+            (platform, group_id, kind, _today()),
         ).fetchall()
 
-    def today_group_all_records(self, group_id: str) -> list[sqlite3.Row]:
+    def today_group_all_records(
+        self, group_id: str, platform: str
+    ) -> list[sqlite3.Row]:
         """该群今天全部身份的抽取记录（不限 kind），按 id 升序。"""
         return self.cursor.execute(
             "SELECT * FROM draw_records "
-            "WHERE group_id=? "
-            "AND date(created_at)=date('now','localtime') "
-            "ORDER BY id ASC",
-            (group_id,),
+            "WHERE platform=? AND group_id=? "
+            "AND draw_date=? ORDER BY id ASC",
+            (platform, group_id, _today()),
         ).fetchall()
 
-    def subject_used_today(self, group_id: str, kind: str) -> set[str]:
+    def subject_used_today(
+        self, group_id: str, platform: str, kind: str
+    ) -> set[str]:
         rows = self.cursor.execute(
             "SELECT subject_id FROM draw_records "
-            "WHERE group_id=? AND kind=? "
-            "AND date(created_at)=date('now','localtime')",
-            (group_id, kind),
+            "WHERE platform=? AND group_id=? AND kind=? "
+            "AND draw_date=?",
+            (platform, group_id, kind, _today()),
         ).fetchall()
         return {str(row["subject_id"]) for row in rows}
 
-    def latest_known_name(self, group_id: str, user_id: str) -> str:
+    def latest_known_name(
+        self, group_id: str, platform: str, user_id: str
+    ) -> str:
         """用历史记录兜底取名：该用户被别人抽中时留下的名字。"""
         row = self.cursor.execute(
             "SELECT subject_name FROM draw_records "
-            "WHERE group_id=? AND subject_id=? AND subject_name<>'' "
-            "ORDER BY id DESC LIMIT 1",
-            (group_id, user_id),
+            "WHERE platform=? AND group_id=? AND subject_id=? "
+            "AND subject_name<>'' ORDER BY id DESC LIMIT 1",
+            (platform, group_id, user_id),
         ).fetchone()
         return str(row["subject_name"]) if row else ""
 
-    def names_in_group(self, group_id: str) -> dict[str, str]:
+    def names_in_group(self, group_id: str, platform: str) -> dict[str, str]:
         """群内出现过的 user_id -> 名字映射，用于补全历史记录。"""
         rows = self.cursor.execute(
             "SELECT subject_id, subject_name FROM draw_records "
-            "WHERE group_id=? AND subject_name<>'' "
+            "WHERE platform=? AND group_id=? AND subject_name<>'' "
             "ORDER BY id DESC",
-            (group_id,),
+            (platform, group_id),
         ).fetchall()
         names: dict[str, str] = {}
         for row in rows:
@@ -174,8 +212,9 @@ class RecordStore:
     ) -> None:
         self.cursor.execute(
             "INSERT INTO draw_records "
-            "(group_id, user_id, subject_id, subject_name, with_at, kind, platform, user_name) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            "(group_id, user_id, subject_id, subject_name, with_at, kind, "
+            "platform, user_name, draw_date) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (
                 group_id,
                 user_id,
@@ -185,30 +224,19 @@ class RecordStore:
                 kind,
                 platform,
                 user_name,
+                _today(),
             ),
         )
         self.conn.commit()
 
-    def reset_today(self) -> int:
-        self.cursor.execute(
-            "DELETE FROM draw_records WHERE date(created_at)=date('now','localtime')"
-        )
-        deleted = self.cursor.rowcount
-        self.conn.commit()
-        return int(deleted or 0)
-
-    def prune_kinds(self, keep: list[str]) -> int:
-        """清理面板中已删除身份的历史记录。
-
-        ``keep`` 为空时不删任何记录：身份列表为空通常只是还没配置（或临时清空），
-        不能据此判定历史记录全部作废。
-        """
-        if not keep:
+    def reset_today(self, group_id: str, platform: str) -> int:
+        """只重置当前平台当前群的今日记录。"""
+        if not group_id or not platform:
             return 0
-        placeholders = ",".join("?" for _ in keep)
         self.cursor.execute(
-            f"DELETE FROM draw_records WHERE kind NOT IN ({placeholders})",
-            keep,
+            "DELETE FROM draw_records "
+            "WHERE platform=? AND group_id=? AND draw_date=?",
+            (platform, group_id, _today()),
         )
         deleted = self.cursor.rowcount
         self.conn.commit()
@@ -223,7 +251,9 @@ class RecordStore:
         self.conn.commit()
 
     def get_meta(self, key: str, default: str = "") -> str:
-        row = self.cursor.execute("SELECT value FROM meta WHERE key=?", (key,)).fetchone()
+        row = self.cursor.execute(
+            "SELECT value FROM meta WHERE key=?", (key,)
+        ).fetchone()
         return str(row[0]) if row else default
 
     def close(self) -> None:
