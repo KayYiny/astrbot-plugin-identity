@@ -161,7 +161,7 @@
             "total_leaderboard_limit": {
                 "type": "int",
                 "title": "群身份榜单显示上限",
-                "description": "群身份榜单最多显示多少条当前有效关系；设为 0 表示不限制。",
+                "description": "群关系图最多显示多少条当前有效关系，超出时保留最新的若干条；设为 0 表示不限制。",
                 "default": 100,
                 "slider": {
                     "min": 0,
@@ -388,7 +388,7 @@
     "total_leaderboard_limit": {
         "type": "int",
         "title": "群身份榜单显示上限",
-        "description": "群身份榜单最多显示多少条当前有效关系；设为 0 表示不限制。",
+        "description": "群关系图最多显示多少条当前有效关系，超出时保留最新的若干条；设为 0 表示不限制。",
         "default": 100,
         "slider": {
             "min": 0,

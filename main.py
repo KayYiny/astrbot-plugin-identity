@@ -1,4 +1,4 @@
-"""随机抽身份插件 v2.12.0
+"""随机抽身份插件 v2.12.1
 
 最大的变化是**支持 QQ 官方机器人**（``qq_official`` / ``qq_official_webhook``）：
 当前 QQ 官方适配器没有「获取群成员列表」接口，本插件改为在群里被动累积成员资料
@@ -45,7 +45,7 @@ except Exception as _graph_import_error:  # pragma: no cover - 仅在模块损�
     render_relation_graph = None
     logger.warning(f"关系图模块加载失败，榜单将使用文字版: {_graph_import_error}")
 
-PLUGIN_VERSION = "v2.12.0"
+PLUGIN_VERSION = "v2.12.1"
 
 # 关系图里同一种身份固定同一种颜色；身份多于颜色数时按顺序循环。
 GRAPH_COLORS = (
@@ -835,8 +835,11 @@ class RandomIdentityPlugin(Star):
         rows = self.store.active_relations(group_id, platform, kind=target)
         total_count = len(rows)
         limit = self._total_leaderboard_limit()
-        if limit:
-            rows = rows[:limit]
+        if limit and len(rows) > limit:
+            # 取「最新的 limit 条」：id 越大越新。active_relations 是按 kind 分组排序的，
+            # 直接切片会留下靠前的身份、丢掉后面身份里最新的记录，所以先按 id 取新再排回展示顺序。
+            newest = sorted(rows, key=lambda row: -int(row["id"]))[:limit]
+            rows = sorted(newest, key=lambda row: (str(row["kind"]), -int(row["id"])))
 
         if not rows:
             yield text_result(event, "群关系图暂无有效关系")
