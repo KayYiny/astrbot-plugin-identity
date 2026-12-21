@@ -1,4 +1,4 @@
-"""随机抽身份插件 v2.9.0
+"""随机抽身份插件 v2.11.0
 
 最大的变化是**支持 QQ 官方机器人**（``qq_official`` / ``qq_official_webhook``）：
 当前 QQ 官方适配器没有「获取群成员列表」接口，本插件改为在群里被动累积成员资料
@@ -33,7 +33,6 @@ from .src.profiles import (
 )
 from .src.render import (
     batch_result,
-    current_identity_lines,
     draw_result,
     set_result_flags,
     text_result,
@@ -46,7 +45,7 @@ except Exception as _graph_import_error:  # pragma: no cover - 仅在模块损�
     render_relation_graph = None
     logger.warning(f"关系图模块加载失败，榜单将使用文字版: {_graph_import_error}")
 
-PLUGIN_VERSION = "v2.9.0"
+PLUGIN_VERSION = "v2.11.0"
 
 # 关系图里同一种身份固定同一种颜色；身份多于颜色数时按顺序循环。
 GRAPH_COLORS = (
@@ -186,6 +185,24 @@ class RandomIdentityPlugin(Star):
             for row in rows
         ]
 
+    def _my_identity_text(self, event, user_id: str, sender_name: str) -> str:
+        """「我的身份」命令的正文；抽卡次数用完时也用它。"""
+        identities = self._identities()
+        if not identities:
+            return "暂无配置身份。"
+        by_kind: dict[str, list[str]] = {kind: [] for kind in identities}
+        for row in self._current_identity_rows(event, user_id):
+            by_kind.setdefault(row["kind"], []).append(row["name"])
+
+        lines = ["当前拥有的有效身份："]
+        for kind in identities:
+            names = by_kind.get(kind, [])
+            if names:
+                lines.append(f"✅ {sender_name}的{kind}：{'、'.join(names)}")
+            else:
+                lines.append(f"⬜ {kind}：未拥有")
+        return "\n".join(lines)
+
     def _active_days(self) -> int:
         return max(0, self._int_config("active_days", 7, "activity"))
 
@@ -261,6 +278,12 @@ class RandomIdentityPlugin(Star):
             text = pattern.sub(" ", text)
         return " ".join(text.split())
 
+    @staticmethod
+    def _after_keyword(text: str, keyword: str) -> str:
+        """取命令关键字之后的参数（兼容唤醒前缀与 @ 标记）。"""
+        index = text.find(keyword)
+        return text[index + len(keyword) :].strip() if index >= 0 else ""
+
     def _resolve_name(self, event: AstrMessageEvent, user_id: str, fallback: str = "") -> str:
         group_id, platform = self._scope(event)
         fallback = fallback or self.store.latest_known_name(
@@ -332,13 +355,7 @@ class RandomIdentityPlugin(Star):
 
         sender_name = self._resolve_name(event, user_id)
         if self.store.count_today(group_id, platform, user_id, kind) >= self._daily_limit():
-            current_rows = self._current_identity_rows(event, user_id)
-            lines = [f"你今天已经抽过{kind}了，明天再来吧！", "", "当前拥有的身份："]
-            if current_rows:
-                lines.extend(current_identity_lines(sender_name, current_rows))
-            else:
-                lines.append("暂无有效身份")
-            yield text_result(event, "\n".join(lines))
+            yield text_result(event, self._my_identity_text(event, user_id, sender_name))
             return
 
         fresh_drawer = not self.store.today_user_records(group_id, platform, user_id) and not self.store.active_relations(
@@ -381,7 +398,7 @@ class RandomIdentityPlugin(Star):
         await self.profiles.refresh_user(event, subject_id)
         subject_name = self._resolve_name(event, subject_id, target.get("name") or "")
         avatar_url = self.profiles.avatar_url(self, event, subject_id)
-        _record_id, replaced_rows = self.store.add_and_activate(
+        _record_id, _replaced_rows = self.store.add_and_activate(
             group_id=group_id,
             user_id=user_id,
             subject_id=subject_id,
@@ -396,7 +413,6 @@ class RandomIdentityPlugin(Star):
             f"用户 {user_id} 在群 {group_id} 抽取了 {kind}: {subject_name}({subject_id})"
         )
 
-        current_rows = self._current_identity_rows(event, user_id)
         yield draw_result(
             self,
             event,
@@ -408,13 +424,11 @@ class RandomIdentityPlugin(Star):
             with_at=with_at,
             with_at_requester=self._at_requester_default(),
             sender_name=sender_name,
-            current_rows=current_rows,
-            replaced_rows=replaced_rows,
         )
 
     # ---------- 动态指令：今日{身份} / 抽{身份} ----------
 
-    @filter.regex(r"^(?:今日(?!身份榜单|身份帮助)|抽)")
+    @filter.regex(r"^(?:今日(?!身份榜单|身份帮助|关系图)|抽)")
     async def on_dynamic_draw(self, event: AstrMessageEvent):
         text = self._normalize_text(event.get_message_str())
         match = re.match(r"^(?:今日|抽)(.+?)(@?)$", text)
@@ -464,12 +478,7 @@ class RandomIdentityPlugin(Star):
         ]
         current_rows = self._current_identity_rows(event, user_id)
         if not to_draw:
-            lines = ["你今天已经抽满了所有身份，明天再来吧~", "", "当前拥有的身份："]
-            if current_rows:
-                lines.extend(current_identity_lines(sender_name, current_rows))
-            else:
-                lines.append("暂无有效身份")
-            yield text_result(event, "\n".join(lines))
+            yield text_result(event, self._my_identity_text(event, user_id, sender_name))
             return
 
         pool = await self._candidates(event, user_id, to_draw[0])
@@ -484,7 +493,6 @@ class RandomIdentityPlugin(Star):
             else set()
         )
         rows: list[dict] = []
-        replaced_rows: list[dict] = []
         for index, kind in enumerate(to_draw):
             normal_pool = pool
             if self._unique_subject():
@@ -515,7 +523,7 @@ class RandomIdentityPlugin(Star):
             subject_id = str(target["user_id"])
             await self.profiles.refresh_user(event, subject_id)
             subject_name = self._resolve_name(event, subject_id, target.get("name") or "")
-            _record_id, replaced = self.store.add_and_activate(
+            _record_id, _replaced = self.store.add_and_activate(
                 group_id=group_id,
                 user_id=user_id,
                 subject_id=subject_id,
@@ -526,7 +534,6 @@ class RandomIdentityPlugin(Star):
                 user_name=sender_name,
                 capacity=self._capacity_for(kind),
             )
-            replaced_rows.extend(replaced)
             rows.append(
                 {
                     "kind": kind,
@@ -539,15 +546,11 @@ class RandomIdentityPlugin(Star):
             yield text_result(event, "这次没抽到人，稍后再试试吧~")
             return
 
-        current_rows = self._current_identity_rows(event, user_id)
-        previous = [(row["kind"], row["name"]) for row in current_rows]
         yield batch_result(
             self,
             event,
             user_id=user_id,
             rows=rows,
-            previous=previous,
-            replaced=replaced_rows,
             with_at_requester=self._at_requester_default(),
             sender_name=sender_name,
         )
@@ -567,27 +570,10 @@ class RandomIdentityPlugin(Star):
             yield text_result(event, "无法获取群组信息")
             return
 
-        identities = self._identities()
-        if not identities:
-            yield text_result(event, "暂无配置身份。")
-            return
-
         sender_name = self._resolve_name(event, user_id)
-        current_rows = self._current_identity_rows(event, user_id)
-        by_kind: dict[str, list[str]] = {kind: [] for kind in identities}
-        for row in current_rows:
-            by_kind.setdefault(row["kind"], []).append(row["name"])
+        yield text_result(event, self._my_identity_text(event, user_id, sender_name))
 
-        lines = ["当前拥有的有效身份："]
-        for kind in identities:
-            names = by_kind.get(kind, [])
-            if names:
-                lines.append(f"✅ {sender_name}的{kind}：{'、'.join(names)}")
-            else:
-                lines.append(f"⬜ {kind}：未拥有")
-        yield text_result(event, "\n".join(lines))
-
-    # ---------- 今日身份榜单 ----------
+    # ---------- 今日关系图（/今日关系图）----------
 
     def _graph_color(self, target: str) -> str:
         """同一种身份固定同一种颜色；身份数超过调色板时按顺序循环。"""
@@ -684,7 +670,7 @@ class RandomIdentityPlugin(Star):
         if identities:
             return (
                 "想只看某一个身份？在指令后面加上身份名就行，"
-                f"例如：今日身份榜单 {identities[0]}"
+                f"例如：/今日关系图 {identities[0]}"
             )
         return "想只看某一个身份？在指令后面加上身份名就行。"
 
@@ -725,19 +711,19 @@ class RandomIdentityPlugin(Star):
             except OSError:
                 pass
 
-    @filter.regex(r"^今日身份榜单")
+    @filter.command("今日关系图")
     async def show_leaderboard(self, event: AstrMessageEvent):
         if event.is_private_chat():
             yield text_result(event, "此功能仅在群聊中可用哦~")
             return
 
         text = self._normalize_text(event.get_message_str())
-        target = text[len("今日身份榜单") :].strip()
+        target = self._after_keyword(text, "今日关系图")
 
         identities = self._identities()
 
-        # 「今日身份榜单 文字 XX」强制走文字版（出图不可用时的保底入口）
-        # 「今日身份榜单 文字」则强制走全部身份的文字版。
+        # 「/今日关系图 文字 XX」强制走文字版（出图不可用时的保底入口）
+        # 「/今日关系图 文字」则强制走全部身份的文字版。
         force_text = False
         if target.startswith("文字") and not (identities and target in identities):
             rest = target[len("文字") :].strip()
@@ -817,21 +803,17 @@ class RandomIdentityPlugin(Star):
 
         yield text_result(event, f"{text_body}\n\n{notice}" if notice else text_body)
 
-    # ---------- 群身份榜单（当前有效关系） ----------
+    # ---------- 群关系图（/群关系图，管理员）----------
 
-    @filter.regex(r"^(?:群身份榜单|总身份榜单|全局身份榜单)")
+    @filter.permission_type(filter.PermissionType.ADMIN)
+    @filter.command("群关系图")
     async def show_group_identity_leaderboard(self, event: AstrMessageEvent):
         if event.is_private_chat():
             yield text_result(event, "此功能仅在群聊中可用哦~")
             return
 
         text = self._normalize_text(event.get_message_str())
-        for prefix in ("群身份榜单", "总身份榜单", "全局身份榜单"):
-            if text.startswith(prefix):
-                target = text[len(prefix) :].strip()
-                break
-        else:
-            return
+        target = self._after_keyword(text, "群关系图")
 
         force_text = False
         if target.startswith("文字") and not (
@@ -857,7 +839,7 @@ class RandomIdentityPlugin(Star):
             rows = rows[:limit]
 
         if not rows:
-            yield text_result(event, "群身份榜单暂无有效关系")
+            yield text_result(event, "群关系图暂无有效关系")
             return
 
         text_body = self._leaderboard_text(event, rows, target)
@@ -1010,11 +992,12 @@ class RandomIdentityPlugin(Star):
 📋 其他指令：
     • 我的身份 - 查看你当前拥有的全部有效身份
     • 来随机吧 - 一次性抽取所有尚未抽取的身份
-    • 今日身份榜单 - 查看今日全部身份的关系图（附提示）
-    • 今日身份榜单 XX - 查看指定身份今日抽取关系
-    • 今日身份榜单 文字 / 文字 XX - 强制用文字版查看今日榜单
-    • 群身份榜单 / 总身份榜单 - 查看长期保留的当前有效身份关系
-    • 群身份榜单 文字 / 文字 XX - 强制用文字版查看群身份榜单
+    • /今日关系图 - 查看今日全部身份的关系图（附提示）
+    • /今日关系图 XX - 查看指定身份今日抽取关系
+    • /今日关系图 文字 / 文字 XX - 强制用文字版查看今日关系图
+    • /群关系图 - [管理员] 查看长期保留的当前有效身份关系
+    • /群关系图 XX - [管理员] 只看指定身份
+    • /群关系图 文字 / 文字 XX - [管理员] 强制用文字版查看
     • 成员池 - 管理员查看本群已记录的成员资料
     • 重置成员池 - 管理员清空本群成员资料缓存
     • 重置记录 - 管理员重置当前群今日记录（不影响其他群）

@@ -100,14 +100,7 @@ def chain_result(plugin, event, chain: list):
     return result
 
 
-def strike_text(text: str) -> str:
-    """使用 Unicode combining long stroke overlay 表示划掉。"""
-    return "".join(f"{char}\u0336" for char in str(text or ""))
-
-
-def current_identity_lines(
-    sender_name: str, rows, *, struck: bool = False
-) -> list[str]:
+def current_identity_lines(sender_name: str, rows) -> list[str]:
     """把同一种身份合并成一行，多个对象按输入顺序用、分隔。"""
     grouped: dict[str, list[str]] = {}
     for row in rows or []:
@@ -119,7 +112,7 @@ def current_identity_lines(
         if not kind:
             continue
         name = name or "未知"
-        grouped.setdefault(kind, []).append(strike_text(name) if struck else name)
+        grouped.setdefault(kind, []).append(name)
     return [
         f"{sender_name}的{kind}：{'、'.join(names)}"
         for kind, names in grouped.items()
@@ -145,8 +138,6 @@ def draw_result(
     with_at_requester: bool = True,
     suffix: str = "",
     sender_name: str = "",
-    current_rows: list[dict] | None = None,
-    replaced_rows: list[dict] | None = None,
 ):
     """拼装一次抽取结果。
 
@@ -154,18 +145,7 @@ def draw_result(
     """
     official_md = markdown_enabled(plugin, event)
     show_avatar = bool(get_config_value(plugin.config, "show_avatar", True, "display")) and bool(avatar_url)
-    sections = []
-    if replaced_rows:
-        replaced_lines = "\n".join(
-            current_identity_lines(sender_name, replaced_rows, struck=True)
-        )
-        sections.append(f"本次被替换的身份：\n{replaced_lines}")
-    if current_rows:
-        current_lines = "\n".join(current_identity_lines(sender_name, current_rows))
-        sections.append(f"当前拥有的身份：\n{current_lines}")
-    if suffix:
-        sections.append(suffix)
-    suffix = "\n\n".join(sections)
+    suffix = str(suffix or "")
 
     prefix = _requester_prefix(user_id, with_at_requester)
     headline = f"{sender_name}的今日{kind}是："
@@ -216,8 +196,6 @@ def batch_result(
     *,
     user_id: str,
     rows: list[dict],
-    previous: list[tuple[str, str]],
-    replaced: list[dict] | None = None,
     suffix: str = "",
     with_at_requester: bool = True,
     sender_name: str = "",
@@ -233,14 +211,6 @@ def batch_result(
             chain.append(Comp.Plain(f"\n{sender_name}的{row['kind']}：{row['name']}"))
             if show_avatar and row.get("avatar"):
                 chain.append(_MarkdownText(f"\n{_markdown_image(row['avatar'], 120)}"))
-        if replaced:
-            chain.append(Comp.Plain("\n\n本次被替换的身份：\n"))
-            for line in current_identity_lines(sender_name, replaced, struck=True):
-                chain.append(Comp.Plain(f"\n{line}"))
-        if previous:
-            chain.append(Comp.Plain("\n\n当前拥有的身份：\n"))
-            for line in current_identity_lines(sender_name, previous):
-                chain.append(Comp.Plain(f"\n{line}"))
         if suffix:
             chain.append(Comp.Plain(f"\n\n{suffix}"))
         result = event.chain_result(_official_chain(chain))
@@ -252,14 +222,6 @@ def batch_result(
         lines = [header]
         for row in rows:
             lines.append(f"{sender_name}的{row['kind']}：{row['name']}")
-        if replaced:
-            lines.append("")
-            lines.append("本次被替换的身份：")
-            lines.extend(current_identity_lines(sender_name, replaced, struck=True))
-        if previous:
-            lines.append("")
-            lines.append("当前拥有的身份：")
-            lines.extend(current_identity_lines(sender_name, previous))
         if suffix:
             lines.append("")
             lines.append(suffix)
@@ -270,14 +232,6 @@ def batch_result(
         chain.append(Comp.Plain(f"\n{sender_name}的{row['kind']}：{row['name']}"))
         if show_avatar and row.get("avatar"):
             chain.append(Comp.Image.fromURL(row["avatar"]))
-    if replaced:
-        chain.append(Comp.Plain("\n\n本次被替换的身份：\n"))
-        for line in current_identity_lines(sender_name, replaced, struck=True):
-            chain.append(Comp.Plain(f"\n{line}"))
-    if previous:
-        chain.append(Comp.Plain("\n\n当前拥有的身份：\n"))
-        for line in current_identity_lines(sender_name, previous):
-            chain.append(Comp.Plain(f"\n{line}"))
     if suffix:
         chain.append(Comp.Plain(f"\n\n{suffix}"))
     return event.chain_result(chain)

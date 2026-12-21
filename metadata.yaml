@@ -6,7 +6,7 @@ desc: |
   「今日{身份}」「抽{身份}」指令。支持 QQ 官方机器人、OneBot、Discord；
   QQ 官方机器人通过被动累积成员资料构建抽取池。支持活跃优先抽取、可选 @、
   身份榜单、力导向关系图、成员池诊断，数据使用 SQLite 与 JSON 持久化。
-version: "2.9.0"
+version: "2.11.0"
 author: KayYiny
 repo: https://github.com/KayYiny/astrbot-plugin-identity
 category: entertainment
