@@ -79,7 +79,10 @@ BEND_MAX_STEPS = 6  # 候选里最大弯曲倍数（与 BEND_CANDIDATES 对应�
 # 密集场景降噪
 DENSE_EDGE_THRESHOLD = 40  # 边数超过该值：线宽降为 1px、线上标签全部关闭
 DENSE_EDGE_WIDTH = 1
-EDGE_ALPHA = 0.65  # 连线透明度，重叠处仍能分辨走向
+EDGE_ALPHA = 0.65  # 短边透明度，重叠处仍能分辨走向
+EDGE_ALPHA_LONG = 0.18  # 长边透明度：横穿图心的长边调淡，局部关系才清楚
+LONG_EDGE_RATIO = 0.55  # 弦长超过图对角线该比例算长边（长边朝外弯 + 调淡）
+BUNDLE_GAP = 5  # 同一对节点的多条边并排成束时的间距（px）
 DENSITY_SCALE_MAX = 2.2  # 按密度放大斥力/理想长度的上限
 DENSITY_EDGE_PER_NODE = 2.0  # 平均每个节点的边数超过该值后开始放大
 DENSITY_SCALE_STEP = 0.3  # 平均边数每多 1，放大系数增加多少
@@ -535,6 +538,24 @@ def _edge_shape(source, target, ctrl, scale: float = 1.0):
     return start, end, tip
 
 
+def _offset_polyline(points: list, offset: float) -> list:
+    """把折线沿法线整体平移 offset（用于把同一对节点的多条边并排成束）。"""
+    if abs(offset) < 1e-6 or len(points) < 2:
+        return list(points)
+    out = []
+    last = len(points) - 1
+    for i, (x, y) in enumerate(points):
+        if i == 0:
+            dx, dy = points[1][0] - x, points[1][1] - y
+        elif i == last:
+            dx, dy = x - points[i - 1][0], y - points[i - 1][1]
+        else:
+            dx, dy = points[i + 1][0] - points[i - 1][0], points[i + 1][1] - points[i - 1][1]
+        norm = math.hypot(dx, dy) or 1.0
+        out.append((x - dy / norm * offset, y + dx / norm * offset))
+    return out
+
+
 def _count_node_hits(points: list, obstacles: list, limit: float) -> int:
     """曲线采样点压到多少个第三方节点的圆内（同一节点只算一次）。"""
     limit_sq = limit * limit
@@ -559,6 +580,7 @@ def _edge_geometry(
     canon_target=None,
     obstacles=None,
     used_bends=None,
+    prefer_outward: bool = False,
 ):
     """返回 (线起点, 线终点, 箭头尖端, 控制点, 弯曲倍数)；无法连线时返回 None。
 
@@ -568,6 +590,7 @@ def _edge_geometry(
       用**实际曲线采样点**重新判定穿圆数，取「穿圆最少、其次 |弯曲| 最小」者；
       候选里没有零穿圆时就接受穿圆最少的那个，不为了零穿圆把线弯成夸张的弧。
     * used_bends 为同一对节点已用掉的弯曲倍数，保证多条边（含双向边）互不重合。
+    * prefer_outward 为 True 时改为朝远离画布中心一侧弯曲（长边用）。
     """
     sx, sy = source
     tx, ty = target
@@ -589,6 +612,9 @@ def _edge_geometry(
     py = cdx / clen
     if px * (center[0] - mx) + py * (center[1] - my) < 0:
         px, py = -px, -py  # 默认朝画布中心一侧弯曲
+    if prefer_outward:
+        # 长边横穿图心最乱：改成朝外弯，绕开中心密集区
+        px, py = -px, -py
 
     limit = (NODE_RADIUS + NODE_AVOID_MARGIN) * scale
     near = []
@@ -910,61 +936,106 @@ def render_relation_graph(
         show_edge_labels = len(clean_edges) <= max_labels
         r_px = NODE_RADIUS * scale
         node_centers = [to_canvas(positions[nid]) for nid in node_ids]
-        slots = {}
-        used_bends = {}
-        drawn_edges = []
+        # 图的对角线：用来判定「长边」（横穿图心、最容易糊的一批）
+        xs = [c[0] for c in node_centers] or [0.0]
+        ys = [c[1] for c in node_centers] or [0.0]
+        diagonal = math.hypot(max(xs) - min(xs), max(ys) - min(ys)) or 1.0
+        long_threshold = diagonal * LONG_EDGE_RATIO
+
+        # 同一对节点的多条边并排成束：共用一条弯曲路径，只沿法线错开 BUNDLE_GAP，
+        # 不再各自弯成不同的弧（那样会把线散得满图都是）。
+        pair_edges: dict = {}
+        pair_order: list = []
         for edge in clean_edges:
-            source = edge["source"]
-            target = edge["target"]
-            color = _parse_color(edge["color"])
-            if source == target:
-                cx, cy = to_canvas(positions[source])
-                loop_r = r_px * SELF_LOOP_RATIO
-                center_loop = (cx, cy - r_px - loop_r * 0.5)
-                points = []
-                for step in range(SELF_LOOP_SEGMENTS + 1):
-                    angle = math.radians(
-                        SELF_LOOP_START
-                        + (SELF_LOOP_END - SELF_LOOP_START) * step / SELF_LOOP_SEGMENTS
-                    )
-                    points.append(
-                        (
-                            center_loop[0] + loop_r * math.cos(angle),
-                            center_loop[1] - loop_r * math.sin(angle),
-                        )
-                    )
-                drawn_edges.append((edge, points, None))
+            if edge["source"] == edge["target"]:
                 continue
-            pair = tuple(sorted((source, target)))
-            slot = slots.get(pair, 0)
-            slots[pair] = slot + 1
+            pair = tuple(sorted((edge["source"], edge["target"])))
+            if pair not in pair_edges:
+                pair_edges[pair] = []
+                pair_order.append(pair)
+            pair_edges[pair].append(edge)
+
+        drawn_edges = []
+        for pair in pair_order:
+            group = pair_edges[pair]
+            src_c = to_canvas(positions[pair[0]])
+            dst_c = to_canvas(positions[pair[1]])
+            chord = math.hypot(dst_c[0] - src_c[0], dst_c[1] - src_c[1])
+            # 只在密集图里判长边：小图的边本身就是整张图，调淡没有意义
+            is_long = dense and chord >= long_threshold
             obstacles = [
-                c
-                for nid, c in zip(node_ids, node_centers)
-                if nid != source and nid != target
+                c for nid, c in zip(node_ids, node_centers) if nid not in pair
             ]
-            geometry = _edge_geometry(
-                to_canvas(positions[source]),
-                to_canvas(positions[target]),
+            # 先按规范方向算一次，选定这一对节点共用的弯曲倍数
+            base = _edge_geometry(
+                src_c,
+                dst_c,
                 center,
-                slot,
+                0,
                 scale,
-                canon_source=to_canvas(positions[pair[0]]),
-                canon_target=to_canvas(positions[pair[1]]),
+                canon_source=src_c,
+                canon_target=dst_c,
                 obstacles=obstacles,
-                used_bends=used_bends.get(pair),
+                prefer_outward=is_long,
             )
-            if geometry is None:
+            if base is None:
                 continue
-            start, end, tip, ctrl, mult = geometry
-            used_bends.setdefault(pair, set()).add(mult)
-            drawn_edges.append((edge, _curve_points(start, end, ctrl, CURVE_SEGMENTS), tip))
+            chosen = base[4]
+            # 后续每条边都被迫用同一个弯曲倍数（available 只剩这一个候选）
+            forced = set(BEND_CANDIDATES) - {chosen}
+            alpha = int(round((EDGE_ALPHA_LONG if is_long else EDGE_ALPHA) * 255))
+            count = len(group)
+            for index, edge in enumerate(group):
+                geometry = _edge_geometry(
+                    to_canvas(positions[edge["source"]]),
+                    to_canvas(positions[edge["target"]]),
+                    center,
+                    0,
+                    scale,
+                    canon_source=src_c,
+                    canon_target=dst_c,
+                    obstacles=obstacles,
+                    used_bends=forced,
+                    prefer_outward=is_long,
+                )
+                if geometry is None:
+                    continue
+                start, end, tip, ctrl, _mult = geometry
+                points = _curve_points(start, end, ctrl, CURVE_SEGMENTS)
+                offset = (index - (count - 1) / 2.0) * BUNDLE_GAP * scale
+                if offset:
+                    points = _offset_polyline(points, offset)
+                    tip = _offset_polyline([points[-1], tip], offset)[1]
+                drawn_edges.append((edge, points, tip, alpha, chord))
+
+        # 自环：单独画在节点顶部
+        for edge in clean_edges:
+            if edge["source"] != edge["target"]:
+                continue
+            cx, cy = to_canvas(positions[edge["source"]])
+            loop_r = r_px * SELF_LOOP_RATIO
+            center_loop = (cx, cy - r_px - loop_r * 0.5)
+            points = []
+            for step in range(SELF_LOOP_SEGMENTS + 1):
+                angle = math.radians(
+                    SELF_LOOP_START
+                    + (SELF_LOOP_END - SELF_LOOP_START) * step / SELF_LOOP_SEGMENTS
+                )
+                points.append(
+                    (
+                        center_loop[0] + loop_r * math.cos(angle),
+                        center_loop[1] - loop_r * math.sin(angle),
+                    )
+                )
+            drawn_edges.append((edge, points, None, int(round(EDGE_ALPHA * 255)), 0.0))
 
         # ---- 1) 连线：画在透明图层上再合成，重叠处仍能分辨走向 ----
+        # 长边先画（淡），短边后画（浓）：局部关系压在长边上面，才看得清
         overlay = Image.new("RGBA", image.size, (255, 255, 255, 0))
         overlay_draw = ImageDraw.Draw(overlay)
-        alpha = int(round(EDGE_ALPHA * 255))
-        for edge, points, tip in drawn_edges:
+        for edge, points, tip, alpha, _chord in sorted(
+            drawn_edges, key=lambda item: -item[4]
+        ):
             color = _parse_color(edge["color"])
             rgba = (color[0], color[1], color[2], alpha)
             overlay_draw.line(
@@ -1032,7 +1103,7 @@ def render_relation_graph(
         # ---- 4) 线上身份名：最后画，且只放在离节点够远的位置 ----
         if show_edge_labels:
             need = r_px + EDGE_LABEL_FONT_SIZE * scale
-            for edge, points, _tip in drawn_edges:
+            for edge, points, _tip, _alpha, _chord in drawn_edges:
                 if not points or not edge["label"]:
                     continue
                 text_w, text_h = _text_size(edge_label_font, edge["label"])
