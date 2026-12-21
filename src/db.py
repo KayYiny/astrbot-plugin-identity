@@ -241,6 +241,42 @@ class RecordStore:
         sql += " ORDER BY kind, id DESC"
         return self.cursor.execute(sql, params).fetchall()
 
+    def trim_active_relations(
+        self, group_id: str, platform: str, capacities: dict[str, int]
+    ) -> tuple[int, int]:
+        """把每个 (用户, 身份) 的有效关系裁剪到容量上限，保留最新的几条。
+
+        容量按身份名查 ``capacities``，未列出的身份按 1 算。「最新」以自增 id 为准
+        （与抽卡时的替换口径一致）。返回 (删除条数, 涉及的用户数)。
+        """
+        rows = self.cursor.execute(
+            "SELECT id, user_id, kind FROM active_identity_relations "
+            "WHERE platform=? AND group_id=? AND active=1 "
+            "ORDER BY user_id, kind, id DESC",
+            (platform, group_id),
+        ).fetchall()
+
+        kept: dict[tuple[str, str], int] = {}
+        doomed: list[int] = []
+        users: set[str] = set()
+        for row in rows:
+            key = (str(row["user_id"]), str(row["kind"]))
+            limit = max(1, int(capacities.get(key[1], 1) or 1))
+            count = kept.get(key, 0)
+            if count < limit:
+                kept[key] = count + 1
+            else:
+                doomed.append(int(row["id"]))
+                users.add(key[0])
+
+        for record_id in doomed:
+            self.cursor.execute(
+                "DELETE FROM active_identity_relations WHERE id=?", (record_id,)
+            )
+        if doomed:
+            self.conn.commit()
+        return len(doomed), len(users)
+
     def active_subject_ids(self, group_id: str, platform: str) -> set[str]:
         rows = self.cursor.execute(
             "SELECT DISTINCT subject_id FROM active_identity_relations "

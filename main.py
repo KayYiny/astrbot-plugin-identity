@@ -1,4 +1,4 @@
-"""随机抽身份插件 v2.11.0
+"""随机抽身份插件 v2.12.0
 
 最大的变化是**支持 QQ 官方机器人**（``qq_official`` / ``qq_official_webhook``）：
 当前 QQ 官方适配器没有「获取群成员列表」接口，本插件改为在群里被动累积成员资料
@@ -45,7 +45,7 @@ except Exception as _graph_import_error:  # pragma: no cover - 仅在模块损�
     render_relation_graph = None
     logger.warning(f"关系图模块加载失败，榜单将使用文字版: {_graph_import_error}")
 
-PLUGIN_VERSION = "v2.11.0"
+PLUGIN_VERSION = "v2.12.0"
 
 # 关系图里同一种身份固定同一种颜色；身份多于颜色数时按顺序循环。
 GRAPH_COLORS = (
@@ -894,6 +894,30 @@ class RandomIdentityPlugin(Star):
     # ---------- 成员池诊断（官机取名排障用） ----------
 
     @filter.permission_type(filter.PermissionType.ADMIN)
+    @filter.command("刷新关系")
+    async def refresh_relations(self, event: AstrMessageEvent):
+        """把本群的有效身份关系裁剪到当前容量上限，保留最新的。"""
+        if event.is_private_chat():
+            yield text_result(event, "此功能仅在群聊中可用哦~")
+            return
+
+        group_id, platform = self._scope(event)
+        if not group_id or not platform:
+            yield text_result(event, "无法获取群组信息")
+            return
+
+        capacities = {kind: self._capacity_for(kind) for kind in self._identities()}
+        removed, users = self.store.trim_active_relations(group_id, platform, capacities)
+        if not removed:
+            yield text_result(event, "本群有效关系都在容量之内，无需刷新。")
+            return
+        logger.info(f"刷新关系：群 {group_id} 清理 {removed} 条超容量的旧关系，涉及 {users} 人")
+        yield text_result(
+            event,
+            f"已刷新本群关系：清理 {removed} 条超出容量的旧关系，涉及 {users} 人（保留每种身份最新的那几条）。",
+        )
+
+    @filter.permission_type(filter.PermissionType.ADMIN)
     @filter.command("成员池", alias={"查看成员池", "群友池"})
     async def show_member_pool(self, event: AstrMessageEvent):
         if event.is_private_chat():
@@ -1001,6 +1025,7 @@ class RandomIdentityPlugin(Star):
     • 成员池 - 管理员查看本群已记录的成员资料
     • 重置成员池 - 管理员清空本群成员资料缓存
     • 重置记录 - 管理员重置当前群今日记录（不影响其他群）
+    • 刷新关系 - 管理员把本群有效身份裁剪到当前容量上限（保留最新的）
 
 📝 使用说明：
     • 每人每天每个身份最多抽取 1 次
